@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+- Scene variations: a variation that is only a picture or a video (no JSON of its own) now brings back the walls,
+  regions and the rest of the original map, with its own background. Before, it changed only the background and kept
+  whatever the previous variation had placed — switching from «Traps» to «Destruction» left the trap region on the
+  scene. When the original's content is already on the scene, only the background changes, and doors keep their state.
+
 ## 0.3.9
 - A new function for systems and modules, `globalThis.__admLevelsWalkStep(ax, ay, bx, by, z)`: the elevation a walking
   token ends up at after one step — the same rule the movement ruler uses (up the stairs onto a roof, off a floor down

@@ -92,9 +92,9 @@ async function _setConfig(scene, cfg) {
   // Don't litter the scene: remove config (and current) if they were there.
   if (variations.length === 0) {
     const hasCfg = _flagGet(scene, MOD, "config") !== undefined;
-    const hasCur = _flagGet(scene, MOD, "current") !== undefined;
+    const hasCur = _flagGet(scene, MOD, "current") !== undefined || _flagGet(scene, MOD, "currentEnv") !== undefined;
     if (hasCfg || hasCur) {
-      try { await scene.update({ [`flags.${MOD}.-=config`]: null, [`flags.${MOD}.-=current`]: null }); }
+      try { await scene.update({ [`flags.${MOD}.-=config`]: null, [`flags.${MOD}.-=current`]: null, [`flags.${MOD}.-=currentEnv`]: null }); }
       catch { /* ignore */ }
     }
     return;
@@ -607,6 +607,17 @@ function _keepLevelsFloor(scene) {
   };
 }
 
+/** Normalized path of the JSON whose environment is on the scene now (flag currentEnv, written by a switch).
+ *  No flag: a scene never switched, or switched back to the original, carries the original's environment;
+ *  otherwise unknown (null — a switch that borrows an environment then loads it). */
+function _currentEnv(scene, cfg) {
+  const env = _flagGet(scene, MOD, "currentEnv");
+  if (typeof env === "string" && env) return env;
+  const cur = _flagGet(scene, MOD, "current");
+  if ((cur == null || cur === "__original__") && cfg.originalFile) return _normPath(_sidecarJsonPath(cfg.originalFile));
+  return null;
+}
+
 /** `direct` = {file, label, parentJson} — a NESTED variation (from a variation's own scene JSON, not
  *  in this scene's list); `variationId` is then its menu key (for the "current" mark). parentJson —
  *  the JSON that lists it: its environment is used when the variation has no JSON of its own. */
@@ -636,12 +647,20 @@ export async function admapsSwitchVariation(scene, variationId, direct = null) {
     // A .json variation — the environment is read from the file itself (background inside it).
     // Image/video — look for a JSON next to it (sidecar); if none, change only the background.
     let raw = _isJson(file) ? await _loadJsonAt(file) : await _loadSidecar(file);
-    // A NESTED image/video without a JSON of its own: the environment of ITS PARENT (the JSON that
-    // lists it — «Forest River Night» takes «Forest River»), with this variation's picture as the background.
+    let envJson = raw ? (_isJson(file) ? file : _sidecarJsonPath(file)) : null;
+    // An image/video without a JSON of its own: the environment of ITS PARENT, with this variation's picture as the
+    // background. Nested — the JSON that lists it («Forest River Night» takes «Forest River»); top-level — the
+    // original's JSON. Before, a top-level one changed only the background and kept the environment of whatever
+    // variation was on: Glass Floor Chamber «Traps» → «Destruction» kept the trap region (30.11.2026).
+    // The parent's environment already on the scene → only the background changes (door states etc. stay).
     let ownBackground = null;
-    if (!raw && !_isJson(file) && direct?.parentJson) {
-      raw = await _loadJsonAt(direct.parentJson);
-      if (raw) ownBackground = file;
+    if (!raw && !_isJson(file)) {
+      const parent = direct?.parentJson
+        || (variationId !== "__original__" && cfg.originalFile ? _sidecarJsonPath(cfg.originalFile) : null);
+      if (parent && _currentEnv(scene, cfg) !== _normPath(parent)) {
+        raw = await _loadJsonAt(parent);
+        if (raw) { ownBackground = file; envJson = parent; }
+      }
     }
     const target = _trimSceneData(raw);
     if (target && ownBackground) target.background = { ...(target.background ?? {}), src: ownBackground };
@@ -672,7 +691,11 @@ export async function admapsSwitchVariation(scene, variationId, direct = null) {
     // on the active scene). No module / no mix data in the JSON — harmless, left alone.
     await _applySceneMix(scene, raw);
 
-    await _flagSet(scene, MOD, "current", variationId);
+    // currentEnv — the JSON whose environment is on the scene now (a background-only switch keeps it).
+    await scene.update({
+      [`flags.${MOD}.current`]: variationId,
+      ...(target && envJson ? { [`flags.${MOD}.currentEnv`]: _normPath(envJson) } : {}),
+    });
     ui.notifications.info(_t(target ? "Notify.Switched" : "Notify.SwitchedBgOnly", { scene: scene.name, label }));
   } catch (err) {
     console.error("[admaps-scene-switch] swap failed", err);
