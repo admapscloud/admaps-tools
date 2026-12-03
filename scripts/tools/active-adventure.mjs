@@ -14,6 +14,8 @@
 // ⚠️ The copy is NOT activated: the switch uses scene.view() — the canvas changes only
 // for the GM. Activating would yank all players over, and the scene usually still needs work.
 
+import { cancelLabel } from "../compat.mjs";
+
 const MODULE_ID = "adm-levels";
 const SETTING_FOLDER = "activeAdventure.folderId";
 
@@ -80,7 +82,7 @@ async function _askName(defaultName) {
       content,
       buttons: [
         { action: "ok", label: "OK", default: true, callback: (_ev, _btn, dialog) => read(dialog?.element ?? dialog) },
-        { action: "cancel", label: game.i18n.localize("Cancel"), callback: () => ({}) },
+        { action: "cancel", label: cancelLabel(), callback: () => ({}) },
       ],
       rejectClose: false,
       modal: true,
@@ -94,7 +96,7 @@ async function _askName(defaultName) {
       content,
       buttons: {
         ok: { label: "OK", callback: (html) => resolve(read(html)?.name ?? null) },
-        cancel: { label: game.i18n.localize("Cancel"), callback: () => resolve(null) },
+        cancel: { label: cancelLabel(), callback: () => resolve(null) },
       },
       default: "ok",
       close: () => resolve(null),

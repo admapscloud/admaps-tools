@@ -634,7 +634,8 @@ function _injectConfig(app, html) {
 /** The scene config, lighting tab: the sun every ☀ tile's shadow follows; the map shows it while turning. */
 function _injectSceneConfig(app, html) {
   const root = html instanceof HTMLElement ? html : (html?.[0] ?? html);
-  const tab = root?.querySelector?.('.tab[data-tab="lighting"]');
+  // v13 — the «Lighting» tab; v14 split the scene config anew: lighting lives in «Environment» (01.12.2026)
+  const tab = root?.querySelector?.('.tab[data-tab="lighting"]') ?? root?.querySelector?.('.tab[data-tab="environment"]');
   if (!tab || tab.querySelector("[data-adm-sun]")) return;
   const scene = app.document;
   const L = (k) => game.i18n.localize(`ADM_LEVELS.tileShadow.${k}`);

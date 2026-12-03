@@ -17,6 +17,8 @@
 // Cross-scene links are not done here: they have a different scenario and their own pitfalls —
 // when a scene is copied such references go stale (see the teleport-fix sub-module).
 
+import { teleportDests, teleportDestAbs, teleportDestSystem } from "../compat.mjs";
+
 const MODULE_ID = "adm-levels";
 
 /** Type of the built-in Foundry behavior (verified against the core: RegionBehavior coreTypes). */
@@ -34,7 +36,8 @@ const _esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 function _hasTeleportTo(regionDoc, destUuid) {
   for (const b of (regionDoc?.behaviors ?? [])) {
     if (String(b?.type ?? "") !== BEHAVIOR_TYPE) continue;
-    if (String(b?.system?.destination ?? "") === String(destUuid)) return true;
+    // v14: several destinations, maybe relative to the behaviour — compare the resolved ones (compat.mjs)
+    if (teleportDests(b).some((u) => teleportDestAbs(b, u) === String(destUuid))) return true;
   }
   return false;
 }
@@ -55,7 +58,7 @@ async function _linkOneWay(from, to) {
     name: BEHAVIOR_NAME,
     type: BEHAVIOR_TYPE,
     system: {
-      destination: destUuid,
+      ...teleportDestSystem(destUuid),   // v13 destination / v14 destinations
       // «Ask for confirmation» — at the author's request ALWAYS enabled:
       // a silent teleport on a staircase carries the token away against the player's intent.
       choice: true,

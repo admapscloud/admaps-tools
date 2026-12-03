@@ -2,6 +2,8 @@
 // Auto-positioning of a tile on the scene via pixel matching.
 // The button is added to the Tile HUD (opened by right-clicking the tile).
 
+import { isV14, sceneBgSrc } from "../compat.mjs";
+
 const MODULE_ID = "ADMaps_PropsAutoPos"; // kept: the i18n prefix + data-action + CSS selector depend on it
 let _isEnabled = () => true;             // sub-module toggle (set in onReady)
 
@@ -222,7 +224,9 @@ async function runAlignment(tile) {
   if (!tile?.document) return;
 
   const tileSrc = tile.document.texture?.src;
-  const sceneSrc = canvas.scene?.background?.src ?? canvas.scene?.img;
+  // v14: the VIEWED level's background (canvas.level); a level without its own picture (an upper floor seeing the
+  // ground) — the scene's (its first level's) without the deprecated Scene#background (02.12.2026); v13: the scene's
+  const sceneSrc = canvas.level?.background?.src || sceneBgSrc(canvas.scene) || canvas.scene?.img;
   if (!sceneSrc) return ui.notifications.error(tL("NoBackground"));
   if (!tileSrc)  return ui.notifications.error(tL("NoBackground"));
 
@@ -283,8 +287,11 @@ async function runAlignment(tile) {
   // Account for the scene offset (padding).
   const sceneOffX = canvas.dimensions?.sceneX ?? 0;
   const sceneOffY = canvas.dimensions?.sceneY ?? 0;
-  const finalX = fine.x + sceneOffX;
-  const finalY = fine.y + sceneOffY;
+  // v14: a tile's x,y is its anchor point (texture.anchorX/Y), not the top-left the match found
+  const ax = isV14() ? (Number(tile.document.texture?.anchorX) || 0) : 0;
+  const ay = isV14() ? (Number(tile.document.texture?.anchorY) || 0) : 0;
+  const finalX = Math.round(fine.x + sceneOffX + ax * docW);
+  const finalY = Math.round(fine.y + sceneOffY + ay * docH);
 
   await tile.document.update({ x: finalX, y: finalY });
 

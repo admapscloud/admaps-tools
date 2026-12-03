@@ -14,7 +14,15 @@
 // mask (betterroofs/scripts/helpers.js showTileThroughFog), so a faded mast kept showing the deck under it where the
 // token sees nothing — instead of the shadow (24.09.2026). Its reveal sprite is dimmed by the same amount.
 
+import { isV14 } from "../compat.mjs";
+
 const MODULE_ID = "adm-levels";
+
+// Where core computes the occlusion state every frame: v13 — updateCanvasTransform (PrimaryCanvasGroup#update);
+// v14 — updateTransform, during rendering (primary-occludable-object.mjs), and it ZEROES state.fade first: a fade
+// written from updateCanvasTransform was wiped each frame — hover links, «tile above a roof» and «black shadow under
+// the tile» stopped fading (01.12.2026).
+const _target = () => `foundry.canvas.primary.PrimarySpriteMesh.prototype.${isV14() ? "updateTransform" : "updateCanvasTransform"}`;
 
 /** Providers: (mesh, tile) → how much to fade the tile, 0..1. */
 const _providers = new Set();
@@ -50,7 +58,7 @@ export function addTileFade(provider) {
   try {
     libWrapper.register(
       MODULE_ID,
-      "foundry.canvas.primary.PrimarySpriteMesh.prototype.updateCanvasTransform",
+      _target(),
       function (wrapped, ...args) {
         const result = wrapped(...args);
         const tile = this.object;

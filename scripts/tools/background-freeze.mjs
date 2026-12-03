@@ -26,13 +26,15 @@
 //   screen). After the seek lands we force a one-shot texture upload so the
 //   GM's frame actually appears.
 
+import { delKey } from "../compat.mjs";
+
 const MODULE_ID = "admaps-background-freeze";
 
 // ⚠️ getFlag/setFlag/unsetFlag with the namespace of a REMOVED module throw "scope not valid or not active".
 // We access the flags DIRECTLY (data under the old namespace is intact; same behavior, minus the scope validation).
 const _flagGet = (doc, ns, key) => foundry.utils.getProperty(doc?.flags ?? {}, `${ns}.${key}`);
 const _flagSet = (doc, ns, key, val) => doc.update({ [`flags.${ns}.${key}`]: val });
-const _flagDel = (doc, ns, key) => doc.update({ [`flags.${ns}.-=${key}`]: null });
+const _flagDel = (doc, ns, key) => doc.update(Object.fromEntries([delKey(`flags.${ns}.${key}`)]));
 
 const FLAG_FROZEN = "frozen";
 const FLAG_TIME = "time";

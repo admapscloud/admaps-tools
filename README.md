@@ -23,7 +23,7 @@ Every tool has its own checkbox in the module settings, so you can keep only wha
 
 ## Requirements
 
-- Foundry VTT v13
+- Foundry VTT v13 (it installs on v14 too — partial support, still being tested)
 - [libWrapper](https://foundryvtt.com/packages/lib-wrapper) (required)
 - Recommended: [Levels](https://foundryvtt.com/packages/levels), [Wall Height](https://foundryvtt.com/packages/wall-height),
   [Better Roofs](https://foundryvtt.com/packages/betterroofs). The floor, roof and wall tools work with them;
@@ -121,8 +121,12 @@ switched off with the **Elevation regions** setting.
 - **Region from tile** — traces a plateau region from a tile's opacity.
 
 ### Module
-- **Update notice** — when a newer ADMaps Tools release is out, the GM gets a window with both versions and how to
-  update. «Don't show again» hides it until the next release.
+- **Update notice** — when a newer ADMaps Tools release is out, the GM gets a window with both versions and an
+  **Update** button that installs it right from the world: the world shuts down, the new version is installed and the
+  world starts again (Foundry installs modules only while no world is open), then you log in again — about half a
+  minute; connected players are disconnected for it. The server's administrator password is asked only if it has one.
+  The window is shared with ADMaps Browser and ADMaps Pathfinder: one window, one restart for all of them. On The Forge
+  modules are updated from its own panel. «Don't show these versions again» hides it until the next release.
 
 ## Languages
 

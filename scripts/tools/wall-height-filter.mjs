@@ -179,6 +179,9 @@ export const TOOL = {
   },
 
   onReady({ isEnabled }) {
+    // Foundry v14: the walls layer shows only the walls of the viewed scene level by itself, and walls have no
+    // Wall Height any more — nothing to filter
+    if (Number(game.release?.generation) >= 14) return;
     // ⚠️ Keep the enabled gate INSIDE _filterOn, not at the entry of the handlers: otherwise
     // unticking the sub-module checkbox on the fly would leave the walls hidden forever — there would be
     // nothing to bring them back, because the restore path would have disabled itself.

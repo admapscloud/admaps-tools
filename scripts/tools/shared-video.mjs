@@ -89,7 +89,10 @@ function _guardSeeks(el, e) {
     set(v) {
       if (e.swallow > 0) { e.swallow--; return; }
       const t = Number(v);
-      if (Number.isFinite(t) && (Math.abs(t - _CT.get.call(this)) < SEEK_EPS)) return;
+      // A video we already unloaded (src "") has no duration: core's deferred play (first user gesture after scene
+      // switches) clamps its offset to NaN, and the native setter throws on it (02.12.2026: 18 errors per gesture).
+      if (!Number.isFinite(t)) return;
+      if (Math.abs(t - _CT.get.call(this)) < SEEK_EPS) return;
       _CT.set.call(this, v);
     },
   });

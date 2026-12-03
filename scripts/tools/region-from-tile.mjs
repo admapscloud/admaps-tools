@@ -17,6 +17,8 @@
 // Binding the region to the tile (Mass Edit etc.) is NOT done — that is separate
 // work and easier to finish by hand.
 
+import { tileBoxHas } from "../compat.mjs";
+
 const MODULE_ID = "adm-levels";
 const FLAG_TYPE = "type";
 const FLAG_ELEVATION = "elevation";
@@ -89,7 +91,7 @@ function _tileAt(pt) {
   for (const t of list) {
     const d = t.document;
     if (!d) continue;
-    if (pt.x >= d.x && pt.y >= d.y && pt.x <= d.x + d.width && pt.y <= d.y + d.height) return t;
+    if (tileBoxHas(d, pt.x, pt.y)) return t;
   }
   return null;
 }
@@ -143,7 +145,14 @@ function _grabTilePixels(tile) {
 
     const d = tile.document;
     const rotRad = -((Number(d.rotation) || 0) * Math.PI) / 180;   // undo the rotation
+    // The mesh's own scene transform (anchor, rotation, mirroring included): v14 places a tile by its ANCHOR point and
+    // turns it around that point — the «x,y = top-left, rotation around the centre» math below shifted the region by
+    // half a tile (01.12.2026). In v13 the transform gives the same answer as the math. The math stays the fallback.
+    const mesh = tile.mesh, tex = mesh?.texture;
+    const xf = (mesh?.canvasTransform && tex?.width > 0 && tex?.height > 0)
+      ? { m: mesh.canvasTransform.clone(), tw: tex.width, th: tex.height, ax: mesh.anchor.x, ay: mesh.anchor.y } : null;
     return {
+      xf,
       data, iw, ih,
       dx: Number(d.x) || 0, dy: Number(d.y) || 0,
       dw: Number(d.width) || 0, dh: Number(d.height) || 0,
@@ -159,6 +168,15 @@ function _grabTilePixels(tile) {
 
 /** Tile bounds on the scene, accounting for rotation. */
 function _tileBox(snap) {
+  if (snap.xf) {
+    const { m, tw, th, ax, ay } = snap.xf, xs = [], ys = [];
+    for (const [lx, ly] of [[-ax * tw, -ay * th], [(1 - ax) * tw, -ay * th], [(1 - ax) * tw, (1 - ay) * th], [-ax * tw, (1 - ay) * th]]) {
+      const p = m.apply({ x: lx, y: ly });
+      xs.push(p.x); ys.push(p.y);
+    }
+    const x = Math.min(...xs), y = Math.min(...ys);
+    return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+  }
   const cx = snap.dx + snap.dw / 2, cy = snap.dy + snap.dh / 2;
   const hw = snap.dw / 2, hh = snap.dh / 2;
   // Reverse rotation has the same magnitude; the sign does not matter for bounds.
@@ -169,6 +187,15 @@ function _tileBox(snap) {
 
 /** Whether a scene point is opaque. */
 function _opaqueAt(snap, sx, sy) {
+  if (snap.xf) {
+    // scene point → the mesh's local space → texture UV (mirroring is in the transform already)
+    const p = snap.xf.m.applyInverse({ x: sx, y: sy });
+    const u = p.x / snap.xf.tw + snap.xf.ax, v = p.y / snap.xf.th + snap.xf.ay;
+    if (u < 0 || v < 0 || u >= 1 || v >= 1) return false;
+    const px = Math.min(snap.iw - 1, Math.max(0, Math.floor(u * snap.iw)));
+    const py = Math.min(snap.ih - 1, Math.max(0, Math.floor(v * snap.ih)));
+    return snap.data[(py * snap.iw + px) * 4 + 3] >= ALPHA_MIN;
+  }
   const cx = snap.dx + snap.dw / 2, cy = snap.dy + snap.dh / 2;
   const ddx = sx - cx, ddy = sy - cy;
   // Into the coordinate system of the unrotated tile.
@@ -314,17 +341,19 @@ async function _undoLevelsHijack(region, name, color, ft) {
   await fix();
 }
 
-async function _buildRegion(tile) {
+/**
+ * Region shapes covering the OPAQUE part of a drawn tile, on the scene grid (whole cells + half-cell bevels).
+ * Shared by «Region from tile» and the v14 surfaces (tools/v14-levels.mjs). The tile must be on the canvas (its
+ * texture loaded). Returns {shapes, cells, tris} or {error: "needGrid" | "noImage" | "noOpaque"}.
+ */
+export function tileOpacityShapes(tile) {
   const gs = Number(canvas?.grid?.size) || 0;
-  if (!gs || canvas.grid.type === CONST.GRID_TYPES.GRIDLESS) {
-    ui.notifications?.warn(game.i18n.localize("ADM_LEVELS.regionFromTile.needGrid"));
-    return;
-  }
+  if (!gs || canvas.grid.type === CONST.GRID_TYPES.GRIDLESS) return { error: "needGrid" };
+  // Fresh from a canvas draw (a scene or a v14 level just switched) the mesh still sits at 0,0 until the next tick —
+  // the traced region landed at the scene origin (01.12.2026). Apply the pending refresh and transform now.
+  try { tile.applyRenderFlags?.(); tile.mesh?.updateCanvasTransform?.(); } catch (_e) { /* the next tick will do it */ }
   const snap = _grabTilePixels(tile);
-  if (!snap) {
-    ui.notifications?.warn(game.i18n.localize("ADM_LEVELS.regionFromTile.noImage"));
-    return;
-  }
+  if (!snap) return { error: "noImage" };
 
   // Walk the SCENE GRID, not from the tile corner: the region must sit on cells,
   // otherwise it won't line up with movement or with neighbouring regions.
@@ -333,7 +362,7 @@ async function _buildRegion(tile) {
   const tl = canvas.grid.getTopLeftPoint({ i: off.i, j: off.j });
   const cols = Math.ceil((box.x + box.w - tl.x) / gs);
   const rows = Math.ceil((box.y + box.h - tl.y) / gs);
-  if (cols <= 0 || rows <= 0) return;
+  if (cols <= 0 || rows <= 0) return { error: "noOpaque" };
 
   // Analyse ALL cells first, and only then decide the fate of bevels: a cut
   // depends on the neighbours, and they must be known in advance.
@@ -420,10 +449,17 @@ async function _buildRegion(tile) {
     console.info(`[adm-levels] borderline cells: ${log.length}`);
     try { console.table(log); } catch (_e) { console.info(log); }
   }
-  if (!shapes.length) {
-    ui.notifications?.warn(game.i18n.localize("ADM_LEVELS.regionFromTile.noOpaque"));
+  if (!shapes.length) return { error: "noOpaque" };
+  return { shapes, cells: full.reduce((a, v) => a + v, 0), tris: tris.length };
+}
+
+async function _buildRegion(tile) {
+  const traced = tileOpacityShapes(tile);
+  if (traced.error) {
+    ui.notifications?.warn(game.i18n.localize(`ADM_LEVELS.regionFromTile.${traced.error}`));
     return;
   }
+  const { shapes } = traced;
 
   const ft = Number(tile.document?.elevation) || 0;
   // Name and colour — EXACTLY as when a plateau is created normally via the region window:
@@ -452,9 +488,8 @@ async function _buildRegion(tile) {
   const region = created?.[0];
   if (region) await _undoLevelsHijack(region, name, color, ft);
 
-  const cells = full.reduce((a, v) => a + v, 0);
   ui.notifications?.info(
-    game.i18n.format("ADM_LEVELS.regionFromTile.created", { ft, cells, tris: tris.length }),
+    game.i18n.format("ADM_LEVELS.regionFromTile.created", { ft, cells: traced.cells, tris: traced.tris }),
   );
   return created?.[0];
 }

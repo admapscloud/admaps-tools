@@ -4,9 +4,21 @@
 // (23.09.2026: Alt+W showed every floor at once, and the wall magnet pulled to the walls below).
 // A helper, not a sub-module: no TOOL here.
 
+import { isV14, wallZSpan } from "../compat.mjs";
+import { gmFloor } from "./v14-floors.mjs";
+
 /** The Levels panel floor while the panel is on: { lo, hi } (a degenerate top = +∞);
- *  null — no floor picked (panel closed / no Levels): everything counts, as before. */
+ *  null — no floor picked (panel closed / no Levels): everything counts, as before.
+ *  Foundry v14: the GM's floor of tools/v14-floors.mjs (the clock panel's floor row); a scene still laid out in core
+ *  levels (made by hand in v14) — its viewed level. */
 export function panelFloor() {
+  if (isV14()) {
+    const g = gmFloor();
+    if (g) return { lo: Number.isFinite(g.bottom) ? g.bottom : -Infinity, hi: Number.isFinite(g.top) && (g.top > g.bottom) ? g.top : Infinity };
+    const lv = canvas?.scene?.levels;
+    if (!lv || (lv.size < 2) || !canvas.level) return null;
+    return { lo: canvas.level.elevation?.bottom ?? -Infinity, hi: canvas.level.elevation?.top ?? Infinity };
+  }
   const ui = CONFIG.Levels?.UI;
   if (!ui?.rangeEnabled || !Array.isArray(ui.range) || !ui.range.length) return null;
   const lo = parseFloat(ui.range[0]), hi = parseFloat(ui.range[1]);
@@ -35,8 +47,8 @@ function _meets(b, t, floor) {
 /** A wall stands on the floor (wall-height flags; an empty height = full height, every floor). */
 export function wallOnFloor(doc, floor) {
   if (!floor) return true;
-  const f = doc?.flags?.["wall-height"] ?? {};
-  return _meets(_bound(f.bottom, -Infinity), _bound(f.top, Infinity), floor);
+  const s = wallZSpan(doc);   // v14: the wall's levels; v13: Wall Height
+  return _meets(s.b, s.t, floor);
 }
 
 /** A region stands on the floor (its own elevation; an open bound = every floor that way). */

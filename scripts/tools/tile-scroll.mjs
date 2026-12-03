@@ -34,7 +34,10 @@ function _scrollShaderClass() {
     get enabled() { return true; }
     set enabled(v) {}
 
-    static get vertexShader() {
+    // The vertex/fragment sources are plain static methods hooked up after the class per core version (see below):
+    // v13 builds shaders from `vertexShader`/`fragmentShader` getters, v14 from _createVertexShader/
+    // _createFragmentShader — a getter there switches on a compatibility path whose super.fragmentShader is undefined.
+    static _admVertexSource() {
       return `#version 300 es
 
       ${this.GLSL1_COMPATIBILITY_VERTEX}
@@ -89,8 +92,8 @@ function _scrollShaderClass() {
     // min, so corners are rounded instead of spiking. The push only goes inwards → alpha is 0 on
     // the tile border. Tuned on previews: swing 0.7 feather widths, fade 0.25, smooth-min 0.6,
     // wavelength = the feather band. Noise is evaluated only near its own side (cost ~1 fbm/pixel).
-    static get fragmentShader() {
-      return super.fragmentShader
+    static _admFragmentSource(base) {
+      return String(base)
         .replace(
           "in vec2 vScreenCoord;",
           `in vec2 vScreenCoord;
@@ -272,6 +275,16 @@ function _scrollShaderClass() {
         this.uniforms.admWaveSeed = this._admSeed;
       }
     }
+  }
+  // v14 (01.12.2026): the base builds from _createFragmentShader — hook ours there and define NO getters (their mere
+  // presence makes v14 take the compatibility path). v13: the getters, the base's own read with this class as receiver.
+  const S = AdmTileScrollShader;
+  if (typeof Base._createFragmentShader === "function" && !("fragmentShader" in Base)) {
+    S._createVertexShader = function () { return S._admVertexSource.call(this); };
+    S._createFragmentShader = function (options) { return S._admFragmentSource(Base._createFragmentShader.call(this, options)); };
+  } else {
+    Object.defineProperty(S, "vertexShader", { configurable: true, get() { return S._admVertexSource.call(this); } });
+    Object.defineProperty(S, "fragmentShader", { configurable: true, get() { return S._admFragmentSource(Reflect.get(Base, "fragmentShader", this)); } });
   }
   _ScrollShader = AdmTileScrollShader;
   return _ScrollShader;

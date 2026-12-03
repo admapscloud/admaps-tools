@@ -59,6 +59,9 @@ import { TOOL as sceneQuickExport } from "./scene-quick-export.mjs";
 import { TOOL as regionFromTile } from "./region-from-tile.mjs";
 import { TOOL as wallChainClick } from "./wall-chain-click.mjs";
 import { TOOL as updateNotice } from "./update-notice.mjs";
+import { TOOL as v14Levels } from "./v14-levels.mjs";
+import { TOOL as v14AutoLevels } from "./v14-auto-levels.mjs";
+import { TOOL as renamedFiles } from "./renamed-files.mjs";
 // HIDDEN (the file tools/cinema.mjs is still in place, nothing deleted): no import → the module is not loaded,
 // the settings checkbox is not registered, onInit/onReady are not called. To restore = uncomment
 // this line AND the `cinema` entry in the TOOLS array below. Saved `cinema.*` values in the database
@@ -113,11 +116,44 @@ const TOOLS = [
   regionFromTile,
   wallChainClick,
   updateNotice,
+  v14Levels,
+  v14AutoLevels,
+  renamedFiles,
   // hidden — see the commented-out import above; to restore = remove the «//» from the next line:
   // cinema,
 ];
 
 const _key = (id) => `${SETTING_PREFIX}${id}`;
+
+// Sub-modules with nothing to do in Foundry v14 — core does it there (view follows the token, other levels' tokens,
+// walls of the viewed level, waypoint levels, door leaves under roofs, continuing after a refused teleport), or they
+// drive the Levels module (floor transit, its stairs). Their checkbox is hidden in v14 (its value is kept). 02.12.2026.
+const V13_ONLY = new Set([
+  "levelsFollowToken", "levelsGhostTokens", "levelsFloorTransit", "levelsStairGate",
+  "wallHeightFilter", "moveWallElevation", "doorMeshElevation", "teleportStepBack",
+]);
+// …and the other way: drawing to scene levels exists in v14 only.
+const V14_ONLY = new Set(["v14AutoLevels"]);
+// Foundry v14 is a side line (the user, 02.12.2026: «остаюсь на 13; на 14 — только наш модуль в вменяемом виде:
+// оставить то, что реально нужно для работы моих карт, наращивать постепенно»). These sub-modules are authoring /
+// GM conveniences the maps do not need to work — in v14 they are NOT started at all (no onInit, no onReady) and
+// have no checkbox; v13 is untouched. Kept in v14 = what the 387 ADMaps scene JSONs actually carry: region heights,
+// walls cut by regions, region textures, tile scroll, shared video, partial fade / roofs, tile shadows, teleports on
+// import, scene variations, import from a folder (+ the v14 converter, floors and wall heights in v14-levels.mjs).
+// To bring one back in v14: delete its id here and test it on v14. Brought back 03.12.2026 (the user picked them from
+// the list; «поворот и отражение точно нужно»): sceneFlip, backgroundFreeze, tileSizeLock, massEditMirrorFix,
+// wallChainClick, doorUnderToken, doorSwingPreview, doorInvert, doorQuick, tokenSort, tokenDrop, teleportPair,
+// filePreview, v14AutoLevels.
+const V14_CUT = new Set([
+  "tileControl", "propsAutoPos", "sceneExportName", "sceneRecord", "activeAdventure", "sceneQuickExport",
+  "regionFromTile",
+]);
+const _isV14 = () => Number(game.release?.generation) >= 14;
+const _cutHere = (id) => _isV14() && V14_CUT.has(id);
+const _shownHere = (id) => {
+  const v14 = _isV14();
+  return !((V13_ONLY.has(id) && v14) || (V14_ONLY.has(id) && !v14) || _cutHere(id));
+};
 
 /** ids of the old modules (from .replaces) that are CURRENTLY LOADED (active in this session) —
  *  their presence would cause a duplicate, so the corresponding sub-module is deferred. */
@@ -137,6 +173,7 @@ export function isToolEnabled(id) {
 export function initTools() {
   for (const tool of TOOLS) {
     if (typeof tool?.onInit !== "function") continue;
+    if (_cutHere(tool.id)) continue;   // cut in v14 — see V14_CUT
     try { tool.onInit({ isEnabled: () => isToolEnabled(tool.id), moduleId: MODULE_ID }); }
     catch (e) { console.warn(`[ADM:Tools] sub-module "${tool?.id}" failed in onInit:`, e); }
   }
@@ -150,7 +187,7 @@ export function registerToolSettings() {
       name: tool.name ?? tool.id,
       hint: tool.hint ?? "",
       scope: tool.settingScope === "client" ? "client" : "world",
-      config: true,          // → shows up as a checkbox in the module settings
+      config: _shownHere(tool.id),   // → shows up as a checkbox in the module settings (v13-only ones not in v14)
       type: Boolean,
       default: tool.defaultEnabled !== false, // ON unless the descriptor says otherwise
       requiresReload: !!tool.requiresReload,
@@ -195,6 +232,7 @@ export function installSettingsHintTooltips() {
 export function startTools() {
   for (const tool of TOOLS) {
     if (typeof tool?.onReady !== "function") continue;
+    if (_cutHere(tool.id)) continue;   // cut in v14 — see V14_CUT
     const stillOld = _loadedReplacedBy(tool);
     if (stillOld.length) {
       console.warn(`[ADM:Tools] sub-module "${tool.id}" deferred: old module ${stillOld.join(", ")} is still active (it is disabled after a reload).`);

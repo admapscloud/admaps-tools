@@ -152,7 +152,7 @@ export const TOOL = {
       name: "ADM_LEVELS.settings.levelsPanelAltW.name",
       hint: "ADM_LEVELS.settings.levelsPanelAltW.hint",
       scope: "client",
-      config: true,
+      config: Number(game.release?.generation) < 14,   // the Levels floor panel — none in v14 (02.12.2026)
       type: Boolean,
       default: true,
     });
@@ -160,6 +160,9 @@ export const TOOL = {
 
   onReady({ isEnabled }) {
     if (!game.modules.get(LEVELS_ID)?.active) return; // without the third-party Levels there is nothing to follow
+    // Foundry v14: scene levels are core and the view follows a lone controlled token's level by itself
+    // (client/canvas/placeables/token.mjs _onControl → scene.view({level})); Levels 7 has no floor panel to drive
+    if (Number(game.release?.generation) >= 14) return;
 
     // A Levels floor recompute must not take the selected token's eyes away (see _keepTokenEyes).
     // Not gated by the checkbox: Levels' own close() does it too. Levels and wall-height stay untouched.

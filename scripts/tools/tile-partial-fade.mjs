@@ -55,6 +55,7 @@
 // Diagnostics from the console: __admPartialFade.diag().
 
 import { addTileFade } from "./tile-fade-extra.mjs";
+import { SENSE, wallZSpan, tokenLosZ } from "../compat.mjs";
 
 const MODULE_ID = "adm-levels";
 const FLAG = "partialFade";        // flags.adm-levels.partialFade (boolean)
@@ -69,9 +70,16 @@ const SHADOW_BANDS = 8;            // inner shadow: nested bands (more = smoothe
 const SHADOW_BAND_ALPHA = 0.08;    // alpha of one band; next to the edge all bands add up to ≈0.49
 const SF = CONST.CLIPPER_SCALING_FACTOR ?? 100;
 
+/** Does the tile use core FADE? v13 — occlusion.mode; v14 — occlusion.modes, a set of flags (`mode` there is a deprecated
+ *  getter of the FIRST one: FADE next to another mode read as «no»). */
+function _hasFade(doc) {
+  const o = doc?.occlusion, F = CONST.OCCLUSION_MODES.FADE;
+  return o?.modes ? o.modes.has(F) : (o?.mode === F);
+}
+
 /** Is this tile set to «Partial fade»? Only together with core FADE (the entry it rides on). */
 function _isPartial(doc) {
-  return !!doc?.flags?.[MODULE_ID]?.[FLAG] && (doc?.occlusion?.mode === CONST.OCCLUSION_MODES.FADE);
+  return !!doc?.flags?.[MODULE_ID]?.[FLAG] && _hasFade(doc);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -82,16 +90,21 @@ let _Shader = null;
 /** Sampler shader: blue = 1 where the texture is opaque, black elsewhere (a no-op under MAX_COLOR). */
 function _silhouetteShader() {
   if (_Shader) return _Shader;
-  _Shader = class AdmPartialFadeSilhouetteShader extends foundry.canvas.rendering.shaders.BaseSamplerShader {
-    static classPluginName = null;
-    static fragmentShader = `
+  const Base = foundry.canvas.rendering.shaders.BaseSamplerShader;
+  const frag = `
       precision ${PIXI.settings.PRECISION_FRAGMENT} float;
       uniform sampler2D sampler;
       varying vec2 vUvs;
       void main() {
-        gl_FragColor = vec4(0.0, 0.0, step(${ALPHA.toFixed(2)}, texture2D(sampler, vUvs).a), 1.0);
+        gl_FragColor = vec4(0.0, 0.0, step(${ALPHA.toFixed(2)}, texture2D(sampler, vUvs).a), 0.0);
       }`;
+  _Shader = class AdmPartialFadeSilhouetteShader extends Base {
+    static classPluginName = null;
   };
+  // v14 builds the program from _createFragmentShader; a static `fragmentShader` there takes a deprecated path (until
+  // v16, a warning on every load — 02.12.2026). v13 reads the static property.
+  if ((typeof Base._createFragmentShader === "function") && !("fragmentShader" in Base)) _Shader._createFragmentShader = () => frag;
+  else Object.defineProperty(_Shader, "fragmentShader", { value: frag, configurable: true, writable: true });
   return _Shader;
 }
 
@@ -121,23 +134,17 @@ function _syncSprite(L, tile) {
   s.transform.setFromMatrix(mesh.canvasTransform);
 }
 
-function _bound(raw, inf) {
-  if (raw === null || raw === undefined || raw === "") return inf; // wall-height keeps an empty bound as null
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : inf;
-}
-
 /** Does the wall stand at this eye height (wall-height span; no span = endless)? A door of another floor
  *  is not this token's business: cutting the roof at it would open a hole for nothing. */
 function _atEye(doc, eye) {
-  const f = doc?.flags?.["wall-height"] ?? {};
-  return _bound(f.bottom, -Infinity) <= eye && eye <= _bound(f.top, Infinity);
+  const s = wallZSpan(doc);   // v14: the wall's levels; v13: Wall Height
+  return s.b <= eye && eye <= s.t;
 }
 
 /** A door (open or closed; a closed secret door is a wall to the players) or a window — sight «Proximity»,
  *  any threshold (see the header). */
 function _isDoorOrWindow(doc) {
-  const S = CONST.WALL_SENSE_TYPES;
+  const S = SENSE();
   if (doc.sight === S.NONE) return false;
   if (doc.door > CONST.WALL_DOOR_TYPES.NONE) {
     return (doc.door !== CONST.WALL_DOOR_TYPES.SECRET) || (doc.ds === CONST.WALL_DOOR_STATES.OPEN);
@@ -152,8 +159,8 @@ function _isDoorOrWindow(doc) {
  *  under a wall of the floor above would bare that floor's art. `eye = Infinity` asks «can it ever be one»
  *  (a finite top). */
 function _belowEye(doc, eye) {
-  if (doc.sight === CONST.WALL_SENSE_TYPES.NONE) return false;
-  return _bound(doc?.flags?.["wall-height"]?.top, Infinity) < eye;
+  if (doc.sight === SENSE().NONE) return false;
+  return wallZSpan(doc).t < eye;   // v14: the top of the wall's highest level; v13: Wall Height
 }
 
 /** Does the roof cover the door (its midpoint, or a point a little to either side — doors sit on the roof edge)? */
@@ -534,11 +541,10 @@ function _tickHide() {
   // it, or hover with nobody's vision) or by hover within the sight of the tokens below it (vision channel) — a
   // token on the tile or above it goes by that amount. Only tiles fading right now are looked at.
   if (onRoof) {
-    const FADE = CONST.OCCLUSION_MODES.FADE;
     let viewers = null;
     for (const tile of canvas.tiles?.placeables ?? []) {
       const doc = tile.document;
-      if ((doc.occlusion?.mode !== FADE) || _isPartial(doc)) continue;
+      if (!_hasFade(doc) || _isPartial(doc)) continue;
       const mesh = tile.mesh;
       const st = mesh?._occlusionState;
       if (!st || ((st.fade < 0.01) && (st.vision < 0.01)) || !tile.visible || !mesh.visible) continue;
@@ -673,11 +679,17 @@ function _redraw(mask, enabled) {
       ? (canvas.tokens?._getOccludableTokens?.() ?? []).filter((t) => t.vision?.active && t.vision.los)
       : [];
     // Candidates: doors and windows, and sight walls with a finite top (an opening for whoever looks over them).
-    const marks = tiles.length ? (canvas.walls?.placeables ?? [])
+    // v14 with several levels: the canvas holds only the VIEWED level's walls — a door of the floor above (15–30 on
+    // «Ворота», the zombie at the top of the stairs at 10, the ground viewed) was not there to cut at (02.12.2026);
+    // every wall of the scene then (only its document is read).
+    const scene = canvas.scene;
+    const allWalls = ((scene?.levels?.size ?? 1) > 1) ? scene.walls.contents.map((d) => ({ document: d }))
+      : (canvas.walls?.placeables ?? []);
+    const marks = tiles.length ? allWalls
       .filter((w) => _isDoorOrWindow(w.document) || _belowEye(w.document, Infinity)) : [];
     // Hiding tokens on the roof needs it even with every edge option off — on plain «Fade» tiles too (_tickHide).
     const plainFade = _setting(S_HIDE) && (canvas.tiles?.placeables ?? []).some((t) => !_isPartial(t.document)
-      && (t.document.occlusion?.mode === CONST.OCCLUSION_MODES.FADE));
+      && _hasFade(t.document));
     if (tiles.length || plainFade) _ensureTicker();
     for (const tile of tiles) {
       // ⚠️ The silhouette keeps the roof whole outside the cuts — needed only against a viewer BELOW it, the only
@@ -696,7 +708,8 @@ function _redraw(mask, enabled) {
         if (!(token.document.elevation < tile.document.elevation)) continue; // core occludes only for tokens below
         const value = Math.round(mask.mapElevation(token.document.elevation) * 255);
         const los = token.vision.los;
-        const eye = Number(token.losHeight ?? token.document.elevation);
+        // Wall Height's eye (v13: token.losHeight; v14 without the module: elevation + its rule — compat.tokenLosZ)
+        const eye = tokenLosZ(token);
         for (const w of marks) {
           const c = w.document.c;
           const open = _belowEye(w.document, eye) || (_isDoorOrWindow(w.document) && _atEye(w.document, eye));
@@ -757,9 +770,60 @@ function _redraw(mask, enabled) {
 // ─────────────────────────────────────────────────────────────────────────────
 // UI: the extra entry in the tile config occlusion list
 // ─────────────────────────────────────────────────────────────────────────────
+/** One «label + checkbox» form row (the tile config's look). */
+function _checkRow(label, name, checked) {
+  const row = document.createElement("div");
+  row.className = "form-group";
+  const lab = document.createElement("label");
+  lab.textContent = label;
+  const fields = document.createElement("div");
+  fields.className = "form-fields";
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.name = name;
+  box.checked = !!checked;
+  fields.append(box);
+  row.append(lab, fields);
+  return { row, lab, box };
+}
+
+/**
+ * v14 (01.12.2026): the occlusion modes are a <multi-select name="occlusion.modes"> (a set of flags) — no option list
+ * to slip our entry into. A visible «Partial fade» checkbox right under it instead (it rides on core FADE: ticking it
+ * also ticks FADE), and the same fog / «shadow under the tile» box below.
+ */
+function _injectConfigV14(app, root, ms) {
+  const FADE = String(CONST.OCCLUSION_MODES.FADE);
+  const L = (k) => game.i18n.localize(`ADM_LEVELS.tilePartialFade.${k}`);
+  const flags = app.document?.flags?.[MODULE_ID] ?? {};
+  const group = ms.closest(".form-group") ?? ms.parentElement;
+  const part = _checkRow(L("option"), `flags.${MODULE_ID}.${FLAG}`, !!flags[FLAG]);
+  part.row.dataset.admPartialFadeRow = "1";
+  const fog = _checkRow(L("fog"), `flags.${MODULE_ID}.${FLAG_FOG}`, !!flags[FLAG_FOG]);
+  group.after(part.row);
+  part.row.after(fog.row);
+  const sync = () => { fog.lab.textContent = part.box.checked ? L("fog") : L("shadowUnder"); };
+  part.box.addEventListener("change", () => {
+    if (part.box.checked) {
+      try {
+        const cur = Array.from(ms.value ?? []);
+        if (!cur.map(String).includes(FADE)) {
+          ms.value = [...cur, (typeof cur[0] === "number") ? Number(FADE) : FADE];
+          ms.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      } catch (e) { console.warn("[adm-levels] partial fade: FADE mode", e); }
+    }
+    sync();
+  });
+  sync();
+}
+
 function _injectConfig(app, html) {
   if (app?.meForm) return; // Mass Edit builds its own form on top of TileConfig and saves in its own way
   const root = html instanceof HTMLElement ? html : (html?.[0] ?? html);
+  if (root?.querySelector?.("[data-adm-partial-fade-row]")) return;
+  const ms = root?.querySelector?.('multi-select[name="occlusion.modes"]');
+  if (ms) return _injectConfigV14(app, root, ms);
   const select = root?.querySelector?.('select[name="occlusion.mode"]');
   if (!select || select.querySelector("option[data-adm-partial-fade]")) return;
   const FADE = String(CONST.OCCLUSION_MODES.FADE);

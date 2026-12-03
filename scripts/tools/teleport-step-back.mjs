@@ -18,6 +18,8 @@
 // `events` table (documents/region-behavior.mjs: system.constructor.events[name].call(system, event)),
 // read on every call — so replacing the entry there wraps it.
 
+import { isV14 } from "../compat.mjs";
+
 const TYPE = "teleportToken";
 
 /** The last path point outside the region — snapped, if the snapped cell is outside too. */
@@ -56,6 +58,9 @@ export const TOOL = {
   hint: "ADM_LEVELS.settings.teleportStepBack.hint",
 
   onReady({ isEnabled }) {
+    // v14 (01.12.2026): with confirmation on, core PAUSES the token and on «No» lets the movement go on — the token
+    // no longer sticks on the region edge. Our step back would cancel that continuation and throw the token back.
+    if (isV14()) return;
     const cls = CONFIG.RegionBehavior?.dataModels?.[TYPE];
     const E = CONST.REGION_EVENTS?.TOKEN_MOVE_IN;
     const orig = cls?.events?.[E];

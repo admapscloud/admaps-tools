@@ -9,14 +9,18 @@
 //
 // Control: right-click a scene in the navigation → "Scene Flip" → hover → submenu with
 // Flip Vertically / Flip Horizontally / Rotate 180°.
+//
+// Foundry v14: the background/foreground live in the scene's Levels, and a level's texture settings (scale, offset,
+// rotation) ARE honored by the canvas — so there the levels are mirrored directly, no background tile is made. Tiles
+// and region rectangles are positioned by an anchor point there (see _tileImageCentreV14 / reflectRegionShape).
+
+import { delKey, isV14 } from "../compat.mjs";
 
 const MOD = "admaps-scene-flip";
 
 // ⚠️ getFlag/setFlag/unsetFlag with the namespace of a REMOVED module throw "scope not valid or not active".
 // We access the flags DIRECTLY (data under the old namespace is intact; same behavior, minus the scope validation).
 const _flagGet = (doc, ns, key) => foundry.utils.getProperty(doc?.flags ?? {}, `${ns}.${key}`);
-const _flagSet = (doc, ns, key, val) => doc.update({ [`flags.${ns}.${key}`]: val });
-const _flagDel = (doc, ns, key) => doc.update({ [`flags.${ns}.-=${key}`]: null });
 
 const I18N = "ADMAPS_SCENE_FLIP";
 
@@ -70,14 +74,27 @@ function makeReflector(scene, mode) {
     return (flipX !== flipY) ? ((360 - r) % 360) : r;
   };
 
-  return { px, py, flipX, flipY, angUp, angDir, angFlip };
+  return { px, py, flipX, flipY, angUp, angDir, angFlip, scene };
 }
 
-/** Reflect a single region shape (rectangle / circle / ellipse / polygon). */
+/**
+ * Reflect a single region shape. v13: rectangle / circle / ellipse / polygon. v14 adds anchored rectangles, cone, line,
+ * ring, emanation (a base shape + radius), token and grid shapes (common/data/data.mjs).
+ */
 function reflectRegionShape(shape, R) {
   const o = foundry.utils.deepClone(shape);
+  const pt = (p) => (p && typeof p === "object" ? { ...p, x: R.px(p.x), y: R.py(p.y) } : p);
   switch (o.type) {
     case "rectangle": {
+      if ((o.anchorX != null) || (o.anchorY != null)) {
+        // v14: x,y is the anchor point, the box hangs on it by anchorX/Y and turns around it → reflect the point, mirror
+        // the anchor on the flipped axes, the turn like a mirrored picture (M·R(θ) = R(θ')·M)
+        o.x = R.px(o.x); o.y = R.py(o.y);
+        if (R.flipX) o.anchorX = 1 - (Number(o.anchorX) || 0);
+        if (R.flipY) o.anchorY = 1 - (Number(o.anchorY) || 0);
+        o.rotation = R.angFlip(o.rotation ?? 0);
+        break;
+      }
       const cx = o.x + o.width / 2, cy = o.y + o.height / 2;
       o.x = R.px(cx) - o.width / 2;
       o.y = R.py(cy) - o.height / 2;
@@ -89,16 +106,96 @@ function reflectRegionShape(shape, R) {
       o.rotation = R.angUp(o.rotation ?? 0);
       break;
     case "circle":
+    case "ring":
       o.x = R.px(o.x); o.y = R.py(o.y);
+      break;
+    case "cone":
+    case "line":
+      // v14: x,y = the origin, rotation = the axis direction from +X (Ray.fromAngle); both shapes are symmetric about it
+      o.x = R.px(o.x); o.y = R.py(o.y);
+      o.rotation = R.angDir(o.rotation ?? 0);
       break;
     case "polygon": {
       const np = Array.isArray(o.points) ? o.points.slice() : [];
       for (let i = 0; i < np.length; i += 2) { np[i] = R.px(np[i]); np[i + 1] = R.py(np[i + 1]); }
       o.points = np;
+      if (o.origin) o.origin = pt(o.origin);   // v14: the pivot of its handles
+      break;
+    }
+    case "emanation":
+      if (o.base && typeof o.base === "object") o.base = reflectRegionShape(o.base, R);
+      break;
+    case "token": {
+      // v14: x,y = the token's top-left in pixels, width/height in grid units → reflect the centre
+      let W = 0, H = 0;
+      try {
+        const td = new CONFIG.Token.documentClass({ x: o.x, y: o.y, width: o.width, height: o.height, shape: o.shape }, { parent: R.scene });
+        ({ width: W, height: H } = td.getSize());
+      } catch (_e) {
+        const g = R.scene?.grid;
+        W = (Number(o.width) || 1) * (g?.sizeX ?? g?.size ?? 100);
+        H = (Number(o.height) || 1) * (g?.sizeY ?? g?.size ?? 100);
+      }
+      o.x = Math.round(R.px(o.x + W / 2) - W / 2);
+      o.y = Math.round(R.py(o.y + H / 2) - H / 2);
+      break;
+    }
+    case "grid": {
+      // v14: a set of grid cells {i, j} → each cell's centre reflected back into a cell
+      const g = R.scene?.grid;
+      if (Array.isArray(o.offsets) && g?.getCenterPoint && g?.getOffset) {
+        o.offsets = o.offsets.map((off) => {
+          const c = g.getCenterPoint(off);
+          const n = g.getOffset({ x: R.px(c.x), y: R.py(c.y) });
+          return ("k" in off) ? { i: n.i, j: n.j, k: off.k } : { i: n.i, j: n.j };
+        });
+      }
+      if (o.origin) o.origin = pt(o.origin);
       break;
     }
   }
   return o;
+}
+
+/**
+ * v14 tile → the centre of its PICTURE on the scene. There x,y is the anchor point (texture.anchorX/Y), the picture
+ * hangs on it scaled by texture.scaleX/Y and turns around it; a negative scale mirrors it around the ANCHOR, while the
+ * tile's frame ignores the sign (client/canvas/placeables/tile.mjs _refreshSize, PrimarySpriteMesh#resize). Checked on
+ * 14.369: anchor 0, scaleX −1, frame 1000..1400 → picture 600..1000.
+ */
+function _tileImageCentreV14(t) {
+  const tex = t.texture ?? {};
+  const w = Number(t.width) || 0, h = Number(t.height) || 0;
+  let bw = w, bh = h;                                  // picture size before texture.scale: «fill» — the tile box
+  const fit = tex.fit ?? "fill";
+  const T = t.object?.mesh?.texture;
+  if (fit !== "fill" && T?.width && T?.height) {
+    const kx = w / T.width, ky = h / T.height;
+    const k = fit === "cover" ? Math.max(kx, ky) : fit === "contain" ? Math.min(kx, ky) : fit === "width" ? kx : fit === "height" ? ky : 0;
+    if (k) { bw = T.width * k; bh = T.height * k; }
+  }
+  const lx = (0.5 - (Number(tex.anchorX) || 0)) * bw * Number(tex.scaleX ?? 1);
+  const ly = (0.5 - (Number(tex.anchorY) || 0)) * bh * Number(tex.scaleY ?? 1);
+  const r = ((Number(t.rotation) || 0) * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+  return { x: t.x + lx * c - ly * s, y: t.y + lx * s + ly * c };
+}
+
+/**
+ * v14: mirror every level's background/foreground picture. The level textures DO honor scale, offset and rotation
+ * (client/canvas/groups/primary.mjs #drawLevelTexture: anchored at the scene centre + offset, turned by rotation,
+ * scaled by scaleX/Y), so a reflection is: negate the scale and the offset on the flipped axes, rotation like a mirrored
+ * picture. Runs LAST — a level update redraws the canvas.
+ */
+async function _flipLevelTextures(scene, mode) {
+  const R = makeReflector(scene, mode);
+  const upd = Array.from(scene.levels ?? []).map((l) => {
+    const t = l.textures ?? {};
+    const u = { _id: l.id, textures: { rotation: R.angFlip(t.rotation ?? 0) } };
+    if (R.flipX) { u.textures.scaleX = -(t.scaleX ?? 1); u.textures.offsetX = -(t.offsetX ?? 0) || 0; }
+    if (R.flipY) { u.textures.scaleY = -(t.scaleY ?? 1); u.textures.offsetY = -(t.offsetY ?? 0) || 0; }
+    return u;
+  });
+  if (upd.length) await scene.updateEmbeddedDocuments("Level", upd);
 }
 
 /* ───────────────────────── Background → Tile ───────────────────────── */
@@ -127,7 +224,8 @@ function _bgTileData(src, d, { elevation, sort, kind }) {
  * of a managed background tile; self-heals duplicate tiles from older runs.
  */
 async function ensureBackgroundTile(scene) {
-  const managed = Array.from(scene.tiles).filter((t) => _flagGet(t, MOD, "managed"));
+  if (isV14()) return;   // v14: the level textures are mirrored directly (_flipLevelTextures)
+  const managed =Array.from(scene.tiles).filter((t) => _flagGet(t, MOD, "managed"));
   const bgTiles = managed.filter((t) => _flagGet(t, MOD, "kind") === "background");
   const fgTiles = managed.filter((t) => _flagGet(t, MOD, "kind") === "foreground");
   const dupIds = [...bgTiles.slice(1), ...fgTiles.slice(1)].map((t) => t.id);
@@ -224,7 +322,7 @@ function _stateToMode(s) { return s === "h" ? "horizontal" : s === "v" ? "vertic
 // object (e.g. Levels' fog-of-war `createTileFogMask(tile.object)`) throw. We temporarily
 // remove those hooks for the duration of the flip and restore them afterwards. On the
 // active scene we do nothing — the objects exist and the hooks must run normally.
-const _CANVAS_DOC_TYPES = ["Tile", "Wall", "AmbientLight", "AmbientSound", "Note", "MeasuredTemplate", "Drawing", "Region"];
+const _CANVAS_DOC_TYPES = ["Tile", "Wall", "AmbientLight", "AmbientSound", "Note", "MeasuredTemplate", "Drawing", "Region", "Level"];
 
 function _suspendHooks(names) {
   const saved = [];
@@ -264,10 +362,20 @@ async function applyReflection(scene, mode) {
 
     // Tiles (includes the managed background/foreground tiles): reflect the center,
     // flip the texture so the image content mirrors too, and reflect the rotation.
+    const v14 = isV14();
     const tileU = arr(scene.tiles).map((t) => {
-      const cx = t.x + t.width / 2, cy = t.y + t.height / 2;
-      const u = { _id: t.id, x: Math.round(R.px(cx) - t.width / 2), y: Math.round(R.py(cy) - t.height / 2), rotation: R.angFlip(t.rotation ?? 0) };
+      let u;
       const tex = {};
+      if (v14) {
+        // v14: mirror around the picture's own centre — move the anchor there (0.5), then picture and frame stay
+        // together (with another anchor a negative scale throws the picture out of its frame)
+        const c = _tileImageCentreV14(t);
+        u = { _id: t.id, x: Math.round(R.px(c.x)), y: Math.round(R.py(c.y)), rotation: R.angFlip(t.rotation ?? 0) };
+        tex.anchorX = 0.5; tex.anchorY = 0.5;
+      } else {
+        const cx = t.x + t.width / 2, cy = t.y + t.height / 2;
+        u = { _id: t.id, x: Math.round(R.px(cx) - t.width / 2), y: Math.round(R.py(cy) - t.height / 2), rotation: R.angFlip(t.rotation ?? 0) };
+      }
       if (R.flipX) tex.scaleX = -(t.texture?.scaleX ?? 1);
       if (R.flipY) tex.scaleY = -(t.texture?.scaleY ?? 1);
       if (Object.keys(tex).length) u.texture = tex;
@@ -299,8 +407,8 @@ async function applyReflection(scene, mode) {
     // Map notes (anchor point).
     const noteU = arr(scene.notes).map((n) => ({ _id: n.id, x: R.px(n.x), y: R.py(n.y) }));
 
-    // Measured templates (origin point + direction).
-    const tmplU = arr(scene.templates).map((t) => ({ _id: t.id, x: R.px(t.x), y: R.py(t.y), direction: R.angDir(t.direction ?? 0) }));
+    // Measured templates (origin point + direction). v14 has none (they became regions; Scene#templates only warns).
+    const tmplU = v14 ? [] : arr(scene.templates).map((t) => ({ _id: t.id, x: R.px(t.x), y: R.py(t.y), direction: R.angDir(t.direction ?? 0) }));
 
     // Drawings: reflect center, reflect rotation, and mirror local polygon/freehand points.
     const drawU = arr(scene.drawings).map((dw) => {
@@ -370,10 +478,15 @@ async function flipScene(scene, mode) {
   _busy.add(scene.id);
   try {
     await _withCanvasHooksSafe(scene, async () => {
-      await ensureBackgroundTile(scene);  // overlay background with a tile (once)
+      await ensureBackgroundTile(scene);  // overlay background with a tile (once; not on v14)
       await applyReflection(scene, mode);
+      if (isV14()) await _flipLevelTextures(scene, mode);   // last: a level update redraws the canvas
     });
-    await _flagSet(scene, MOD, "flip", _composeFlip(_flagGet(scene, MOD, "flip") || "none", mode));
+    // v14: the level pictures' own flip state («lvlFlip») — apart from «flip», since a scene flipped on v13 carries its
+    // background flip in a managed tile, not in the level
+    const flags = { [`flags.${MOD}.flip`]: _composeFlip(_flagGet(scene, MOD, "flip") || "none", mode) };
+    if (isV14()) flags[`flags.${MOD}.lvlFlip`] = _composeFlip(_flagGet(scene, MOD, "lvlFlip") || "none", mode);
+    await scene.update(flags);
     ui.notifications.info(_t("Notify.Done", { mode: _t(`Menu.${MODE_LABEL[mode]}`) }));
   } catch (e) {
     console.error(`[${MOD}] flip failed`, e);
@@ -383,23 +496,68 @@ async function flipScene(scene, mode) {
   }
 }
 
+// Undo the net flip: delete the managed tiles and re-apply the flip state to everything (each flip is its own inverse;
+// the original background, never nulled, reappears once the managed tiles are gone), then drop the state flags.
+// Returns what was undone — {state, lvlState, bgTile} — or null when the scene was not flipped.
+async function _unflip(scene) {
+  const state = _flagGet(scene, MOD, "flip") || "none";
+  const lvlState = isV14() ? (_flagGet(scene, MOD, "lvlFlip") || "none") : "none";
+  const managedIds = Array.from(scene.tiles).filter((t) => _flagGet(t, MOD, "managed")).map((t) => t.id);
+  if (state === "none" && lvlState === "none" && !managedIds.length) return null;
+  await _withCanvasHooksSafe(scene, async () => {
+    if (managedIds.length) await scene.deleteEmbeddedDocuments("Tile", managedIds, { ignoreLinks: true });
+    if (state !== "none") await applyReflection(scene, _stateToMode(state));
+    if (lvlState !== "none") await _flipLevelTextures(scene, _stateToMode(lvlState));   // last: redraws the canvas
+  });
+  const dels = ["flip", "lvlFlip"].filter((k) => _flagGet(scene, MOD, k) !== undefined).map((k) => delKey(`flags.${MOD}.${k}`));
+  if (dels.length) await scene.update(Object.fromEntries(dels));
+  return { state, lvlState, bgTile: managedIds.length > 0 };
+}
+
+/**
+ * The variation switch (scene-switch.mjs) on a flipped scene. The flip covers the background with a mirrored tile
+ * (v13) and mirrors every placeable; a variation sets a new background under that tile — nothing seemed to change until
+ * Scene Flip → Reset — and recreates walls, lights, tiles and regions from its JSON in the ORIGINAL orientation
+ * (03.12.2026, the owner: «a flipped map does not change through Variations until Reset; expected — the variation
+ * with the same flip»). So the switch takes the flip off first, quietly, and puts it back after: the new background
+ * gets its own mirrored tile, the new placeables are mirrored like the rest.
+ * @returns {Promise<{state: string, lvlState: string, bgTile: boolean}|null>}  what to put back (admapsFlipResume)
+ */
+export async function admapsFlipSuspend(scene) {
+  if (!scene) return null;
+  return _unflip(scene);
+}
+
+/** Puts back the flip taken off by admapsFlipSuspend (quietly). */
+export async function admapsFlipResume(scene, saved) {
+  if (!scene || !saved) return;
+  const { state } = saved;
+  // v14 has no background tile: the background is in the level, so the level pictures take the flip the background
+  // tile carried (a scene flipped on v13, opened on v14 — the switch left the new background unmirrored under mirrored
+  // walls). Without a tile the level pictures keep their own flip state.
+  const lvlState = (isV14() && saved.bgTile) ? state : (saved.lvlState || "none");
+  if (state === "none" && lvlState === "none") return;
+  await _withCanvasHooksSafe(scene, async () => {
+    if (state !== "none") {
+      await ensureBackgroundTile(scene);   // the NEW background (and foreground) under a mirrored tile; not on v14
+      await applyReflection(scene, _stateToMode(state));
+    }
+    if (lvlState !== "none") await _flipLevelTextures(scene, _stateToMode(lvlState));   // last: redraws the canvas
+  });
+  const flags = {};
+  if (state !== "none") flags[`flags.${MOD}.flip`] = state;
+  if (lvlState !== "none") flags[`flags.${MOD}.lvlFlip`] = lvlState;
+  if (Object.keys(flags).length) await scene.update(flags);
+}
+
 // Reset: restore the scene to its original orientation and remove the managed tiles.
-// Each flip is its own inverse, so re-applying the net flip state un-flips everything;
-// the original background (never nulled) reappears once the managed tiles are deleted.
 async function resetScene(scene) {
   if (!scene) return;
   if (!game.user?.isGM) { ui.notifications.warn(_t("Notify.GMOnly")); return; }
   if (_busy.has(scene.id)) { ui.notifications.info(_t("Notify.InProgress")); return; }
   _busy.add(scene.id);
   try {
-    const state = _flagGet(scene, MOD, "flip") || "none";
-    const managedIds = Array.from(scene.tiles).filter((t) => _flagGet(t, MOD, "managed")).map((t) => t.id);
-    if (state === "none" && !managedIds.length) { ui.notifications.info(_t("Notify.NothingToReset")); return; }
-    await _withCanvasHooksSafe(scene, async () => {
-      if (managedIds.length) await scene.deleteEmbeddedDocuments("Tile", managedIds, { ignoreLinks: true });
-      if (state !== "none") await applyReflection(scene, _stateToMode(state));
-    });
-    if (_flagGet(scene, MOD, "flip")) await _flagDel(scene, MOD, "flip");
+    if (!(await _unflip(scene))) { ui.notifications.info(_t("Notify.NothingToReset")); return; }
     ui.notifications.info(_t("Notify.Reset", { scene: scene.name }));
   } catch (e) {
     console.error(`[${MOD}] reset failed`, e);

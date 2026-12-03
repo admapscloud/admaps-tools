@@ -12,6 +12,8 @@
 // way as «Invert door» (door-invert.mjs). All the edited walls get it; the Mass Edit form (it fires
 // renderWallConfig too and saves its own way, `app.meForm`) gets no button.
 
+import { SENSE } from "../compat.mjs";
+
 const QUICK_DOOR = {
   door: 1,                     // CONST.WALL_DOOR_TYPES.DOOR
   doorSound: "woodBasic",
@@ -38,7 +40,7 @@ async function _makeDoor(app) {
   const data = app._prepareSubmitData(null, form, new FDE(form));
   const scene = app.document?.parent;
   if (!scene) return;
-  const S = CONST.WALL_SENSE_TYPES;
+  const S = SENSE();
   const updates = [];
   for (const wall of app.editTargets ?? [app.document]) {
     if (!scene.walls.has(wall.id)) continue;

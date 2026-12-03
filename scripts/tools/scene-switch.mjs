@@ -12,6 +12,12 @@
 // we use the sidecar JSON of the ORIGINAL file (the background that was loaded originally).
 // A doc the GM added by hand becomes part of a variation once it is exported into that variation's
 // JSON: a doc whose _id the target JSON lists is swapped too (see _applyEnvironmentSwap).
+// Foundry v14 (01.12.2026): the background lives in the scene's Level; variation JSONs go through core migration first
+// (compat.mjs) and keep the v13-shaped fields (background, foreground, …) for this code; writes go through
+// updateSceneCompat; MeasuredTemplates are Regions in v14 (the «templates» collection is not swapped there).
+
+import { isV14, sceneBgSrc, sceneDataForThisCore, withSceneFields, updateSceneCompat, delKey } from "../compat.mjs";
+import { admapsFlipSuspend, admapsFlipResume } from "./scene-flip.mjs";
 
 const MOD = "admaps-scene-switch";
 
@@ -19,7 +25,7 @@ const MOD = "admaps-scene-switch";
 // We access the flags DIRECTLY (data under the old namespace is intact; same behavior, minus the scope validation).
 const _flagGet = (doc, ns, key) => foundry.utils.getProperty(doc?.flags ?? {}, `${ns}.${key}`);
 const _flagSet = (doc, ns, key, val) => doc.update({ [`flags.${ns}.${key}`]: val });
-const _flagDel = (doc, ns, key) => doc.update({ [`flags.${ns}.-=${key}`]: null });
+const _flagDel = (doc, ns, key) => doc.update(Object.fromEntries([delKey(`flags.${ns}.${key}`)]));
 
 const I18N = "ADMAPS_SCENE_SWITCH";
 
@@ -65,8 +71,11 @@ function _scalarKeys() {
   if (s === "full") keys = keys.concat(SCALAR_FULL);
   return keys;
 }
+// v14: MeasuredTemplates are Regions (core migrates a v13 JSON's templates into its regions) — not swapped separately,
+// or the template step would delete what the region step had just created.
+const _v14Defs = (defs) => (isV14() ? defs.filter((d) => d.embed !== "MeasuredTemplate") : defs);
 function _embeddedDefs() {
-  return _scope() === "full" ? EMBEDDED_BASE.concat(EMBEDDED_FULL) : EMBEDDED_BASE;
+  return _v14Defs(_scope() === "full" ? EMBEDDED_BASE.concat(EMBEDDED_FULL) : EMBEDDED_BASE);
 }
 const ALL_EMBEDDED = EMBEDDED_BASE.concat(EMBEDDED_FULL);
 const ALL_SCALAR = [...new Set([...SCALAR_BASE, ...SCALAR_DIMS, ...SCALAR_FULL])];
@@ -94,7 +103,7 @@ async function _setConfig(scene, cfg) {
     const hasCfg = _flagGet(scene, MOD, "config") !== undefined;
     const hasCur = _flagGet(scene, MOD, "current") !== undefined || _flagGet(scene, MOD, "currentEnv") !== undefined;
     if (hasCfg || hasCur) {
-      try { await scene.update({ [`flags.${MOD}.-=config`]: null, [`flags.${MOD}.-=current`]: null, [`flags.${MOD}.-=currentEnv`]: null }); }
+      try { await scene.update(Object.fromEntries(["config", "current", "currentEnv"].map((k) => delKey(`flags.${MOD}.${k}`)))); }
       catch { /* ignore */ }
     }
     return;
@@ -193,6 +202,10 @@ async function _loadSidecar(file) {
   if (!file) return null;
   return _loadJsonAt(_sidecarJsonPath(file));
 }
+// A scene JSON to SWAP IN: in the format of the running core (v14 — migrated, with the v13-shaped background fields
+// added for this code). The variation menu reads JSONs plainly (_nestedOf) — only the flags matter there.
+async function _sceneJsonAt(path) { return withSceneFields(await sceneDataForThisCore(await _loadJsonAt(path))); }
+async function _sceneSidecar(file) { return file ? _sceneJsonAt(_sidecarJsonPath(file)) : null; }
 
 // Existence of an image/video file (HEAD via foundry.utils.srcExists) with
 // several path encodings tried (spaces/Cyrillic) and a cache. A positive result is cached
@@ -408,7 +421,7 @@ async function _applyEnvironmentSwap(scene, cfg, target) {
   let _origResolved;
   const getOrigData = async () => {
     if (_origResolved === undefined) {
-      _origResolved = cfg.originalFile ? _trimSceneData(await _loadSidecar(cfg.originalFile)) : null;
+      _origResolved = cfg.originalFile ? _trimSceneData(await _sceneSidecar(cfg.originalFile)) : null;
     }
     return _origResolved;
   };
@@ -555,7 +568,7 @@ async function _applyEnvironmentSwap(scene, cfg, target) {
   const lv = target.flags?.levels;
   upd["flags.levels.backgroundElevation"] = (lv && "backgroundElevation" in lv) ? lv.backgroundElevation : 0;
   if (lv && "weatherElevation" in lv) upd["flags.levels.weatherElevation"] = lv.weatherElevation;
-  if (Object.keys(upd).length) await scene.update(upd);
+  if (Object.keys(upd).length) await updateSceneCompat(scene, upd);   // v14: background fields → the scene's level
 }
 
 const SOUNDMIX_MOD = "admaps-soundmix";
@@ -643,10 +656,16 @@ export async function admapsSwitchVariation(scene, variationId, direct = null) {
   _switching.add(scene.id);
   const _noise = _installSwapNoiseFilter();
   const _floor = _keepLevelsFloor(scene);
+  // A flipped scene (Scene Flip): the flip comes off for the switch and goes back on after it — the new background and
+  // the variation's walls, lights, tiles and regions (made from its JSON in the original orientation) get the same flip.
+  // Before, the mirrored background tile hid the new background until Scene Flip → Reset (03.12.2026).
+  let _flip = null;
+  try { _flip = await admapsFlipSuspend(scene); }
+  catch (e) { console.error("[admaps-scene-switch] taking the flip off failed", e); }
   try {
     // A .json variation — the environment is read from the file itself (background inside it).
     // Image/video — look for a JSON next to it (sidecar); if none, change only the background.
-    let raw = _isJson(file) ? await _loadJsonAt(file) : await _loadSidecar(file);
+    let raw = _isJson(file) ? await _sceneJsonAt(file) : await _sceneSidecar(file);
     let envJson = raw ? (_isJson(file) ? file : _sidecarJsonPath(file)) : null;
     // An image/video without a JSON of its own: the environment of ITS PARENT, with this variation's picture as the
     // background. Nested — the JSON that lists it («Forest River Night» takes «Forest River»); top-level — the
@@ -658,7 +677,7 @@ export async function admapsSwitchVariation(scene, variationId, direct = null) {
       const parent = direct?.parentJson
         || (variationId !== "__original__" && cfg.originalFile ? _sidecarJsonPath(cfg.originalFile) : null);
       if (parent && _currentEnv(scene, cfg) !== _normPath(parent)) {
-        raw = await _loadJsonAt(parent);
+        raw = await _sceneJsonAt(parent);
         if (raw) { ownBackground = file; envJson = parent; }
       }
     }
@@ -683,7 +702,7 @@ export async function admapsSwitchVariation(scene, variationId, direct = null) {
       return;
     } else {
       // No JSON next to it — change only the background (other background fields are kept).
-      await scene.update({ "background.src": file });
+      await updateSceneCompat(scene, { "background.src": file });   // v14: the level's background
     }
 
     // Scene mix (soundmix): if the target JSON has a mix binding, carry it over to the scene.
@@ -701,6 +720,11 @@ export async function admapsSwitchVariation(scene, variationId, direct = null) {
     console.error("[admaps-scene-switch] swap failed", err);
     ui.notifications.error(_t("Notify.SwapError", { error: err?.message ?? err }));
   } finally {
+    // The flip back on — after a failed or refused switch too (the scene as it was).
+    if (_flip) {
+      try { await admapsFlipResume(scene, _flip); }
+      catch (e) { console.error("[admaps-scene-switch] putting the flip back failed", e); }
+    }
     _removeSwapNoiseFilter(_noise);
     _switching.delete(scene.id);
     _floor?.arm();
@@ -915,7 +939,7 @@ function _pickerStart(scene, currentVal) {
   const own = String(currentVal ?? "").trim();
   if (own) return own;
   const cfg = _getConfig(scene);
-  return cfg.originalFile || scene?.background?.src || scene?._source?.background?.src || "";
+  return cfg.originalFile || sceneBgSrc(scene) || scene?._source?.background?.src || "";
 }
 
 function _pickFile(currentVal, onPick, type = "imagevideo") {
@@ -1040,7 +1064,7 @@ async function _openConfigDialog(scene) {
   // Nothing is written to the flag until the first variation is added (see _setConfig):
   // otherwise an empty config/snapshot would settle on the scene just from opening the window.
   const cur = _getConfig(scene);
-  const origBg = cur.originalFile || scene.background?.src || scene._source?.background?.src || "";
+  const origBg = cur.originalFile || sceneBgSrc(scene) || scene._source?.background?.src || "";
 
   const DialogV2 = foundry.applications.api.DialogV2;
   await DialogV2.wait({

@@ -11,11 +11,13 @@
 // (toCompendium + exportSource) and save under OUR OWN file name. The JSON data and the
 // scene name inside are left untouched. No background / any error → default export.
 
+import { sceneBgSrc } from "../compat.mjs";
+
 const MODULE_ID = "adm-levels";
 
 // File name from the background map: strip folder/query, decode %XX, drop the extension.
 function _fileNameFromScene(scene) {
-  const src = scene?.background?.src;
+  const src = sceneBgSrc(scene);   // v14: the scene level's background
   if (!src) return null;
   let base = String(src).split(/[?#]/)[0].split(/[\\/]/).pop() || "";
   try { base = decodeURIComponent(base); } catch (_e) { /* leave as is */ }

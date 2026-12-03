@@ -15,6 +15,8 @@
 // of the batch we suppress ONLY that message (key DOCUMENT.Imported); instead there is a single progress
 // bar and a summary.
 
+import { cancelLabel } from "../compat.mjs";
+
 const MODULE_ID = "adm-levels";
 const MAX_FOLDERS = 800;        // safety limit for the subfolder walk
 const BROWSE_CONC = 6;          // parallel browse requests
@@ -170,7 +172,7 @@ async function _run() {
     buttons: [
       { action: "import", label: game.i18n.localize("ADM_LEVELS.sceneImport.importBtn"), icon: "fa-solid fa-file-import", default: true,
         callback: (_ev, button) => ({ folder: String(button.form.elements.folder?.value ?? "") }) },
-      { action: "cancel", label: game.i18n.localize("Cancel"), icon: "fa-solid fa-xmark" },
+      { action: "cancel", label: cancelLabel(), icon: "fa-solid fa-xmark" },
     ],
     rejectClose: false,
   }).catch(() => null);
@@ -244,7 +246,8 @@ export const TOOL = {
           });
         },
       };
-      const at = entries.findIndex((e) => e?.name === "SIDEBAR.Import");
+      // v13 names the core entry `name`, v14 — `label` (02.12.2026: our item fell to the end of the menu on v14)
+      const at = entries.findIndex((e) => (e?.label ?? e?.name) === "SIDEBAR.Import");
       if (at >= 0) entries.splice(at + 1, 0, item);        // right after «Import Data»
       else entries.push(item);
     });

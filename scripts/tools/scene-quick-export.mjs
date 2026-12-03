@@ -16,6 +16,8 @@
 //    any client, requires GM upload rights. Overwriting is allowed by the server: Foundry lists JSON
 //    as a media type (MEDIA_MIME_TYPES), and uploading those over an existing file is permitted.
 
+import { sceneBgSrc } from "../compat.mjs";
+
 const MODULE_ID = "adm-levels";
 
 const FP = () => foundry.applications?.apps?.FilePicker?.implementation
@@ -23,7 +25,7 @@ const FP = () => foundry.applications?.apps?.FilePicker?.implementation
 
 /** Scene background folder relative to Data: «_ADMaps/Nature/Ravine». External URL or no background — null. */
 function _dirFromScene(scene) {
-  const src = scene?.background?.src;
+  const src = sceneBgSrc(scene);   // v14: the scene level's background
   if (!src) return null;
   let s = String(src).split(/[?#]/)[0];
   if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return null;          // http(s)/S3 — no local folder
@@ -138,7 +140,8 @@ export const TOOL = {
           if (scene) _quickExport(scene).catch((e) => console.error("[ADM:Tools] sceneQuickExport", e));
         },
       };
-      const at = entries.findIndex((e) => e?.name === "SIDEBAR.Export");
+      // v13 names the core entry `name`, v14 — `label` (02.12.2026: our item fell to the end of the menu on v14)
+      const at = entries.findIndex((e) => (e?.label ?? e?.name) === "SIDEBAR.Export");
       if (at >= 0) entries.splice(at + 1, 0, item);        // right after «Export Data»
       else entries.push(item);
     });

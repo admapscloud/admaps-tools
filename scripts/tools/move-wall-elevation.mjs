@@ -46,6 +46,9 @@ export const TOOL = {
 
   onReady({ isEnabled }) {
     if (!game.modules.get("wall-height")?.active) return;   // without wall-height walls have no elevation
+    // Foundry v14: Wall Height is retired — walls stand on scene levels, and the waypoints carry their level
+    // (main.mjs _waypointsOnLevels), so core tests the right walls itself
+    if (Number(game.release?.generation) >= 14) return;
     if (!globalThis.libWrapper?.register) {
       console.warn("[adm-levels] move-wall-elevation: libWrapper missing — fix not installed.");
       return;

@@ -11,13 +11,15 @@
 //   • search across tile data.
 // No Z-index drag sorting.
 
+import { delKey, isV14, tileBoxHas } from "../compat.mjs";
+
 const MODULE_ID = "admaps-tile-control"; // FLAG namespace — KEPT as is (live savedWall/disabledBehaviors/admLevelsOff/linkedDisabled data on scenes — don't orphan it!)
 
 // ⚠️ getFlag/setFlag/unsetFlag with the namespace of a REMOVED module throw "scope not valid or not active".
 // We access the flags DIRECTLY (data under the old namespace is intact; same behavior, minus the scope validation).
 const _flagGet = (doc, ns, key) => foundry.utils.getProperty(doc?.flags ?? {}, `${ns}.${key}`);
 const _flagSet = (doc, ns, key, val) => doc.update({ [`flags.${ns}.${key}`]: val });
-const _flagDel = (doc, ns, key) => doc.update({ [`flags.${ns}.-=${key}`]: null });
+const _flagDel = (doc, ns, key) => doc.update(Object.fromEntries([delKey(`flags.${ns}.${key}`)]));
 
 const ASSET_ID = "adm-levels";           // ADMaps Tools container module — path to the template/CSS
 const WINDOW_ID = "admaps-tile-control"; // DOM/Application id — CSS #admaps-tile-control works without changes
@@ -141,7 +143,9 @@ class ADMTileControlPanel extends Application {
     spr.width = mesh.width;
     spr.height = mesh.height;
     spr.scale = mesh.scale;
-    spr.position = tile.center;
+    // the MESH position: v14 places a tile by its anchor point (tile.center is the shape's centre, half a tile off
+    // with anchor 0); in v13 the mesh sits at the centre anyway (01.12.2026)
+    spr.position.copyFrom(mesh.position);
     spr.angle = mesh.angle;
     spr.alpha = 0.45;
     spr.tint = 0x4cc2ff;
@@ -215,9 +219,16 @@ class ADMTileControlPanel extends Application {
 
   /** Is the world point (px,py) inside this tile's (rotated) rectangle? */
   #pointInTile(tile, px, py) {
+    // The mesh knows its own placement (v14: x,y = the anchor point, rotation around it; v13: centre) — 0 = the
+    // whole rectangle, not only opaque pixels. The math below is the fallback for a tile not drawn yet.
+    const mesh = tile.mesh;
+    if (typeof mesh?.containsCanvasPoint === "function") {
+      try { return mesh.containsCanvasPoint({ x: px, y: py }, 0); } catch (_e) { /* the formula below */ }
+    }
     const d = tile.document;
     const w = d.width, h = d.height;
     if (!w || !h) return false;
+    if (isV14()) return tileBoxHas(d, px, py);   // v14: x,y is the anchor point, the box turns around it
     const rot = (d.rotation || 0) * Math.PI / 180;
     const cos = Math.cos(-rot), sin = Math.sin(-rot);
     const dx = px - (d.x + w / 2), dy = py - (d.y + h / 2);
@@ -373,11 +384,11 @@ class ADMTileControlPanel extends Application {
       if (sw) {
         wallUpdates.push({
           _id: d.id, move: sw.move, sight: sw.sight, sound: sw.sound, light: sw.light,
-          [`flags.${MODULE_ID}.-=savedWall`]: null,
+          ...Object.fromEntries([delKey(`flags.${MODULE_ID}.savedWall`)]),
         });
       } else if (d.flags?.[MODULE_ID]?.savedMove != null) {
         // Legacy: walls disabled by an older move-only version.
-        wallUpdates.push({ _id: d.id, move: d.flags[MODULE_ID].savedMove, [`flags.${MODULE_ID}.-=savedMove`]: null });
+        wallUpdates.push({ _id: d.id, move: d.flags[MODULE_ID].savedMove, ...Object.fromEntries([delKey(`flags.${MODULE_ID}.savedMove`)]) });
       }
     }
     if (wallUpdates.length) await scene.updateEmbeddedDocuments("Wall", wallUpdates);

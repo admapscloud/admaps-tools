@@ -15,6 +15,7 @@
 // goes back to the saved state when the window closes.
 
 import { SPOILER_CSS, dialHtml, nextFrame, wireControls } from "./ui-controls.mjs";
+import { regionFillMesh } from "../compat.mjs";
 
 const MODULE_ID = "adm-levels";
 const FLAG = "texture";   // flags.adm-levels.texture.{src, scale, rotation, alpha, edge, width, tint}
@@ -216,8 +217,7 @@ function _renderAll() {
  *  ⚠️ The alpha is pinned, not set: Token Magic FX writes its «Opacity» (flags.tokenmagic.regionData.alpha) into this
  *  very mesh on load and 250 ms after every region update. Not renderable=false: PIXI then drops it from hit testing. */
 function _syncFill(region, hide = _isTexture(region?.document)) {
-  const RegionMesh = foundry?.canvas?.placeables?.regions?.RegionMesh;
-  const fill = region?.children?.find?.((c) => (RegionMesh ? c instanceof RegionMesh : c?.constructor?.name === "RegionMesh"));
+  const fill = regionFillMesh(region);   // v14: in the layer's _highlights, not a child (compat.mjs)
   if (!fill) return;
   if (hide && !fill._admTexAlpha) {
     let wanted = fill.alpha;   // what core / Token Magic set — given back when the type changes

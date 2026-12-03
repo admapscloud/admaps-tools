@@ -540,10 +540,16 @@ export const TOOL = {
   replaces: ["admaps-file-preview"],
 
   onReady({ isEnabled }) {
+    // The namespaced class: the global `FilePicker` is a deprecated alias in v13–v14 (a warning whenever ANY v1
+    // window renders — 02.12.2026) and is gone in v15 (it would throw there).
+    const isFP = (app) => {
+      const C = foundry.applications?.apps?.FilePicker;
+      return !!C && (app instanceof C);
+    };
     // File Picker (v1): hover preview.
     Hooks.on("renderApplication", (app, html) => {
       if (!isEnabled()) return;
-      if (!(app instanceof FilePicker)) return;
+      if (!isFP(app)) return;
       const el = html instanceof jQuery ? html[0] : html;
       if (!el) return;
       el.addEventListener("mouseenter", _onMouseEnter, true);
@@ -571,7 +577,7 @@ export const TOOL = {
 
     // Cleanup when the picker closes.
     Hooks.on("closeApplication", (app) => {
-      if (app instanceof FilePicker) { _cleanup(); _cleanupVideoThumbs(); }
+      if (isFP(app)) { _cleanup(); _cleanupVideoThumbs(); }
     });
     Hooks.on("closeApplicationV2", (app) => {
       const _name = app?.constructor?.name ?? "";

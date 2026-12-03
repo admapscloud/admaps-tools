@@ -124,7 +124,7 @@ export const TOOL = {
       name: "ADM_LEVELS.settings.ghostTokensAlpha.name",
       hint: "ADM_LEVELS.settings.ghostTokensAlpha.hint",
       scope: "client",
-      config: true,
+      config: Number(game.release?.generation) < 14,   // v14: core shows other levels' tokens itself (02.12.2026)
       type: Number,
       default: ALPHA_DEFAULT,
       range: { min: 5, max: 100, step: 5 },
@@ -137,6 +137,9 @@ export const TOOL = {
 
   onReady({ isEnabled }) {
     if (!game.modules.get(LEVELS_ID)?.active) return;
+    // Foundry v14: core draws the tokens of the levels the viewed level sees (Level#visibility) and shows a level
+    // indicator on them; Levels 7 no longer hides tokens of other floors — nothing for this tool to undo
+    if (Number(game.release?.generation) >= 14) return;
 
     _loadFloorTest();
 

@@ -11,6 +11,8 @@
 //
 // The door stays visible and works as before once the token steps aside.
 
+import { wallZSpan } from "../compat.mjs";
+
 const MODULE_ID = "adm-levels";
 
 // ⚠️ A door BETWEEN cells (on a grid line — that is how Dungeon Draw and ordinary
@@ -48,9 +50,7 @@ function _doorCrossesToken(control, t) {
 function _tokenUnder(control) {
   try {
     // Wall heights: a token a floor above or below the door does not block it.
-    const wh = control?.wall?.document?.flags?.["wall-height"] ?? {};
-    const wTop = Number.isFinite(Number(wh.top)) ? Number(wh.top) : Infinity;
-    const wBot = Number.isFinite(Number(wh.bottom)) ? Number(wh.bottom) : -Infinity;
+    const { t: wTop, b: wBot } = wallZSpan(control?.wall?.document);   // v14: the door's levels; v13: Wall Height
 
     for (const t of (canvas?.tokens?.placeables ?? [])) {
       if (!t?.document) continue;

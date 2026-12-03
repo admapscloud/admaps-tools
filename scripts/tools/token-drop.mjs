@@ -23,6 +23,9 @@
 //   • This guarantees that all placed tokens end up in one connected
 //     space (corridor / room) — nobody "behind the wall".
 
+import { isV14 } from "../compat.mjs";
+import { dropFloorAt } from "./v14-levels.mjs";
+
 const MODULE_ID = "admaps-token-drop";
 
 let _previewContainer = null;       // PIXI.Container on canvas.controls
@@ -521,16 +524,29 @@ function _onWheel(event) {
 
 async function _spawnTokensCore(actorIds, spots, isHidden) {
   const sources = [];
+  // v14: tokens go to the VIEWED level at its base elevation — as a core actor drop does
+  // (client/canvas/placeables/token.mjs _getDropActorPosition); without it they land on the scene's initial level
+  const lv = isV14() ? canvas.level : null;
+  const onLevel = lv ? { level: lv.id, elevation: lv.elevation?.base ?? 0 } : {};
+  const gs = Number(canvas?.grid?.size) || 100;
   for (let i = 0; i < actorIds.length; i++) {
     const actor = game.actors?.get(actorIds[i]);
     if (!actor) continue;
     const spot = spots[i] || spots[spots.length - 1];
     if (!spot) continue;
+    // …and on the floor under it (a token dropped into a «well» below the viewed rim stands at its bottom)
+    let place = onLevel;
+    if (lv) {
+      const w = Number(actor.prototypeToken?.width) || 1, h = Number(actor.prototypeToken?.height) || 1;
+      const f = dropFloorAt(canvas.scene, spot[0] + (w * gs) / 2, spot[1] + (h * gs) / 2);
+      if (f) place = { level: f.level ?? lv.id, elevation: f.elevation };
+    }
     try {
       const tokenDoc = await actor.getTokenDocument({
         x: spot[0],
         y: spot[1],
         hidden: isHidden,
+        ...place,
       });
       sources.push(tokenDoc.toObject());
     } catch (e) {

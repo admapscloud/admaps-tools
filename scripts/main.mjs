@@ -8,6 +8,8 @@
 
 import { initTools, registerToolSettings, startTools, handleSupersededModules, installSettingsHintTooltips } from "./tools/index.mjs";
 import { panelFloor, wallOnFloor, regionOnFloor } from "./tools/floor-range.mjs";
+import { delKey, SENSE, teleportDests, teleportDestDoc, regionFillMesh, rectCorners, rectTopLeft, tileBoxHas, levelAtElevation, isV14 } from "./compat.mjs";
+import { registerV14Notice } from "./v14-notice.mjs";
 
 // Build marker: `__ADM_BUILD` in the console shows which code the client actually
 // loaded. Electron caches JS until a full re-login, and without the marker "not
@@ -81,7 +83,7 @@ const FLAG_VIDEO_POOL = "videoPool";   // string: wildcard pattern (e.g. "critte
  * "ADMaps Cinema"). The registry is tools/index.mjs. Adding a sub-module = create
  * a file + add it to the TOOLS array there.
  * ───────────────────────────────────────────────────────────────────────── */
-Hooks.once("init", () => { initTools(); registerToolSettings(); installSettingsHintTooltips(); });
+Hooks.once("init", () => { initTools(); registerToolSettings(); installSettingsHintTooltips(); registerV14Notice(); });
 
 /* ───────────────────────── Elevation regions master switch ─────────────────────────
  * Plateaus / stairs / water / transport are the CORE of the module, not a sub-module, so
@@ -184,8 +186,7 @@ async function _pickTileOnCanvas() {
       for (const t of sorted) {
         const d = t.document;
         if (!d) continue;
-        if (pos.x >= d.x && pos.x <= d.x + d.width &&
-            pos.y >= d.y && pos.y <= d.y + d.height) {
+        if (tileBoxHas(d, pos.x, pos.y)) {
           resolved = true;
           _cleanup();
           // event is available — stop further handling (so the tile is not selected / token not targeted).
@@ -212,13 +213,46 @@ async function _pickTileOnCanvas() {
   });
 }
 
+/* The tile a region or a wall is bound to («visibility of a tile»).
+ * A binding copied by a Mass Edit preset points at the PRESET's tile, not at the copy's own one (03.12.2026, Caravan
+ * City: the 14 bridge regions held 4 ids of tiles that are not on the scene, three bridges one and the same id — hiding a
+ * bridge never gave the wagon's wall back). A preset spawns the region, the bridge tile and its walls with one shared
+ * Mass Edit link, so the copy's own tile is the one it shares that link with. Rule: the bound tile itself when it is in
+ * the document's Mass Edit group (or the document has no group); otherwise the only tile of that group; otherwise the
+ * bound tile as it is (none — the binding does nothing). Read live — nothing is rewritten; cached until tiles, regions or
+ * walls change. */
+const _ME_ID = "multi-token-edit";
+const _boundTileCache = new Map();   // document uuid → tile document | null
+function _meLinkIds(doc) {
+  const links = doc?.flags?.[_ME_ID]?.links;
+  return Array.isArray(links) ? links.map((l) => l?.id).filter(Boolean) : [];
+}
+function _boundTileOf(doc) {
+  const id = doc?.getFlag?.(MODULE_ID, FLAG_TILE_BIND);
+  if (!id) return null;
+  const key = doc.uuid;
+  if (_boundTileCache.has(key)) return _boundTileCache.get(key);
+  const scene = doc.parent ?? canvas.scene;
+  const tile = scene?.tiles?.get(id) ?? null;
+  let out = tile;
+  const links = _meLinkIds(doc);
+  if (links.length && !(tile && _meLinkIds(tile).some((x) => links.includes(x)))) {
+    const group = (scene?.tiles?.contents ?? []).filter((t) => _meLinkIds(t).some((x) => links.includes(x)));
+    if (group.length === 1) out = group[0];
+  }
+  _boundTileCache.set(key, out);
+  return out;
+}
+for (const hook of ["createTile", "updateTile", "deleteTile", "createRegion", "updateRegion", "deleteRegion",
+  "createWall", "updateWall", "deleteWall", "canvasReady"]) {
+  Hooks.on(hook, () => _boundTileCache.clear());
+}
+
 /** Whether the region is effectively disabled — combines the manual flag and the tile binding. */
 function _isRegionEffectivelyDisabled(doc) {
   if (doc.getFlag(MODULE_ID, FLAG_DISABLED)) return true;
-  const tileId = doc.getFlag(MODULE_ID, FLAG_TILE_BIND);
-  if (!tileId) return false;
-  const scene = doc.parent ?? canvas.scene;
-  const tile = scene?.tiles?.get(tileId);
+  if (!doc.getFlag(MODULE_ID, FLAG_TILE_BIND)) return false;
+  const tile = _boundTileOf(doc);
   if (!tile) return false; // tile deleted — the binding does not work, do not block
   const tileHidden = !!tile.hidden;
   const invert = !!doc.getFlag(MODULE_ID, FLAG_TILE_INVERT);
@@ -245,6 +279,22 @@ function _surfaceFloorAt(cx, cy, elev) {
 // blood/effects land on it so a token on that surface (incl. on water at −15) can see them.
 globalThis.__admSurfaceFloorAt = (px, py, elev) => { try { return _surfaceFloorAt(px, py, Number(elev) || 0); } catch { return 0; } };
 
+/**
+ * Is the point inside the region — in the plane AND within its elevation range, the TOP INCLUDED (as v13 core did).
+ * v14 (14.369) leaves the top out unless the region has elevation.topInclusive, and its migration sets that only on
+ * regions with behaviours — ours have none: a token on the top step of stairs or on a water surface «stepped off»
+ * and fell to 0. Also avoids the placeable's testPoint, deprecated in v14.
+ */
+function _regionHas(doc, px, py, elevation) {
+  const b = doc?.elevation?.bottom ?? -Infinity, t = doc?.elevation?.top ?? Infinity, e = Number(elevation);
+  if (!(b <= e && e <= t)) return false;
+  try { return !!doc.polygonTree?.testPoint({ x: px, y: py }); } catch { return false; }
+}
+/** 2D only: is the point inside the region's shapes (holes respected), elevation ignored. */
+function _regionHas2D(doc, px, py) {
+  try { return !!doc?.polygonTree?.testPoint({ x: px, y: py }); } catch { return false; }
+}
+
 /** The stairs region holding the point at elevation `z` (as the pathfinder sees the level), or null. */
 function _rampAt(px, py, z) {
   if (!_regionsOn()) return null;
@@ -252,7 +302,7 @@ function _rampAt(px, py, z) {
     if (!_regionBoxHas(region, px, py)) continue;
     const doc = region.document;
     if (doc.getFlag(MODULE_ID, FLAG_TYPE) !== "stairs" || _isRegionEffectivelyDisabled(doc)) continue;
-    if (doc.testPoint({ x: px, y: py, elevation: z })) return region;
+    if (_regionHas(doc, px, py, z)) return region;
   }
   return null;
 }
@@ -493,8 +543,15 @@ function _shapeCenter(s) {
     return n ? { x: sx / n, y: sy / n } : null;
   }
   if (Number.isFinite(s?.x) && Number.isFinite(s?.y)) {
-    if (Number.isFinite(s.width)) return { x: s.x + s.width / 2, y: s.y + s.height / 2 }; // rect
-    return { x: s.x, y: s.y }; // ellipse (center = x,y)
+    if (s.type === "rectangle" || (!s.type && Number.isFinite(s.width))) {
+      const c = rectCorners(s);   // v14: x,y is the anchor point, not the top-left
+      return { x: (c[0] + c[2] + c[4] + c[6]) / 4, y: (c[1] + c[3] + c[5] + c[7]) / 4 };
+    }
+    if (s.type === "line" && Number.isFinite(s.length)) {   // v14: x,y = the start, rotation = its direction
+      const a = ((Number(s.rotation) || 0) * Math.PI) / 180;
+      return { x: s.x + Math.cos(a) * s.length / 2, y: s.y + Math.sin(a) * s.length / 2 };
+    }
+    return { x: s.x, y: s.y }; // ellipse / circle / ring / cone origin (center = x,y)
   }
   return null;
 }
@@ -518,6 +575,8 @@ function _pointInShape(shape, x, y) {
     return inside;
   }
   if (t === "rectangle") {
+    // v14: x,y is the anchor point and the rectangle turns around it (compat.mjs rectCorners) — test its polygon
+    if ((shape.anchorX != null) || (shape.anchorY != null)) return _pointInShape({ type: "polygon", points: rectCorners(shape) }, x, y);
     const sx = shape.x ?? 0, sy = shape.y ?? 0, w = shape.width ?? 0, h = shape.height ?? 0, rot = shape.rotation ?? 0;
     if (!rot) return x >= sx && x <= sx + w && y >= sy && y <= sy + h;
     const cx = sx + w / 2, cy = sy + h / 2, r = -rot * Math.PI / 180, dx = x - cx, dy = y - cy;
@@ -747,8 +806,8 @@ Hooks.on("renderRegionConfig", (app, element) => {
   const tileInvert = !!doc.getFlag(MODULE_ID, FLAG_TILE_INVERT);
   const ignoreEffects = !!doc.getFlag(MODULE_ID, FLAG_IGNORE_EFFECTS);
   const cutWalls = !!doc.getFlag(MODULE_ID, FLAG_CUT_WALLS);
-  const boundTile = tileBindId ? (doc.parent ?? canvas.scene)?.tiles?.get(tileBindId) : null;
-  const tileLabel = boundTile ? `${tileBindId.slice(0, 8)}… (${Math.round(boundTile.x)},${Math.round(boundTile.y)})` : "—";
+  const boundTile = tileBindId ? _boundTileOf(doc) : null;   // a Mass Edit preset copy — its own tile
+  const tileLabel = boundTile ? `${boundTile.id.slice(0, 8)}… (${Math.round(boundTile.x)},${Math.round(boundTile.y)})` : "—";
 
   const html = `
     <div class="form-group" data-adm-levels>
@@ -1181,7 +1240,7 @@ function _regionBounds(region) {
         if (y < minY) minY = y; if (y > maxY) maxY = y;
       }
     } else if (shape.width != null && shape.height != null) {
-      const x0 = shape.x ?? 0, y0 = shape.y ?? 0;
+      const { x: x0, y: y0 } = rectTopLeft(shape);   // v14: x,y is the anchor point
       if (x0 < minX) minX = x0; if (x0 + shape.width > maxX) maxX = x0 + shape.width;
       if (y0 < minY) minY = y0; if (y0 + shape.height > maxY) maxY = y0 + shape.height;
     }
@@ -1215,7 +1274,7 @@ function _rampPieces(region) {
       }
       if (Number.isFinite(b.minX)) boxes.push(b);
     } else if (shape.width != null && shape.height != null) {
-      const x0 = shape.x ?? 0, y0 = shape.y ?? 0;
+      const { x: x0, y: y0 } = rectTopLeft(shape);   // v14: x,y is the anchor point
       boxes.push({ minX: x0, minY: y0, maxX: x0 + shape.width, maxY: y0 + shape.height });
     }
   }
@@ -1376,10 +1435,8 @@ function _rampGradient(region, pieces, dx, dy, botFt, topFt) {
 }
 
 /** The core hatched fill of a region — its RegionMesh child (core keeps it in a private field). */
-function _regionFillMesh(region) {
-  const RegionMesh = foundry?.canvas?.placeables?.regions?.RegionMesh;
-  return region.children?.find((c) => (RegionMesh ? c instanceof RegionMesh : c?.constructor?.name === "RegionMesh")) ?? null;
-}
+// v14: the fill mesh is no longer a child of the region (compat.mjs)
+const _regionFillMesh = (region) => regionFillMesh(region);
 
 function _dimRegionFill(region) {
   const fill = _regionFillMesh(region);
@@ -1560,8 +1617,8 @@ function _admShapeCorners(shape) {
   if (!shape) return [];
   if (shape.type === "polygon" && shape.points?.length >= 4) return shape.points.slice();
   if (shape.type === "rectangle" && shape.width != null && shape.height != null) {
-    const x = shape.x ?? 0, y = shape.y ?? 0;
-    return [x, y, x + shape.width, y, x + shape.width, y + shape.height, x, y + shape.height];
+    // corners WITH the rotation: v14 turns a rectangle by its `rotation` field only (wheel), the stairs follow it
+    return rectCorners(shape);
   }
   return [];
 }
@@ -1796,6 +1853,11 @@ function _altWRefresh() {
 Hooks.on("levelsUiChangeLevel", () => _altWRefresh());
 Hooks.on("closeLevelsUI", () => setTimeout(_altWRefresh, 0));   // rangeEnabled is reset inside close()
 
+// Visibility a region had before Alt+W showed it — v14's default LAYER_UNLOCKED (4) comes back, not LAYER (0).
+const _altWPrev = new Map();
+// «Only on the regions layer» values: LAYER (0) and v14 LAYER_UNLOCKED (4, its default for new regions).
+const _layerOnlyVis = (v) => v === 0 || v === 4;
+
 function _setRegionsVisibility(vis) {
   // visibility is a Region document field (synced to everyone). Only the GM can write it;
   // for a player the canvasReady call gave "lacks permission to update Region". The GM update
@@ -1815,10 +1877,16 @@ function _setRegionsVisibility(vis) {
     // Alt+W moves visibility only between 0 (Layer/hidden) and 1 (Gamemaster/shown to us).
     // Value 2 (Always — the GM deliberately showed the region to players) is NOT touched: otherwise
     // the reset on canvasReady/switch-off would wipe that choice for aura regions (and elevations).
+    // v14 (01.12.2026): new regions default to LAYER_UNLOCKED (4) — shown the same way, and given back on hide.
     const cur = Number(doc.visibility ?? 0);
     const show = vis === 1 && regionOnFloor(doc, floor);
-    if (show) { if (cur === 0) updates.push({ _id: doc.id, visibility: 1 }); }
-    else      { if (cur === 1) updates.push({ _id: doc.id, visibility: 0 }); }
+    if (show) {
+      if (_layerOnlyVis(cur)) { _altWPrev.set(doc.id, cur); updates.push({ _id: doc.id, visibility: 1 }); }
+    } else if (cur === 1) {
+      const prev = _altWPrev.get(doc.id);
+      _altWPrev.delete(doc.id);
+      updates.push({ _id: doc.id, visibility: _layerOnlyVis(prev) ? prev : 0 });
+    }
   }
   if (updates.length) canvas.scene.updateEmbeddedDocuments("Region", updates);
 }
@@ -1848,8 +1916,7 @@ function _auraRegionAt(worldX, worldY) {
     if (!regionOnFloor(region.document, floor)) continue;
     let inside = false;
     try {
-      inside = !!region.testPoint?.({ x: worldX, y: worldY })
-            || !!region.testPoint?.({ x: worldX, y: worldY, elevation: 0 });
+      inside = _regionHas2D(region.document, worldX, worldY);
     } catch (_e) {}
     if (inside) return region;
   }
@@ -2056,14 +2123,7 @@ function _regionPolys(doc) {
     if (type === "polygon" || Array.isArray(shape?.points)) {
       if (Array.isArray(shape.points) && shape.points.length >= 6) polys.push(shape.points.slice());
     } else if (type === "rectangle" || shape?.width != null) {
-      const x = shape.x ?? 0, y = shape.y ?? 0, w = shape.width ?? 0, h = shape.height ?? 0;
-      const rot = (Number(shape.rotation ?? 0) || 0) * Math.PI / 180, cx = x + w / 2, cy = y + h / 2;
-      const pts = [];
-      for (const [px, py] of [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]) {
-        if (!rot) { pts.push(px, py); }
-        else { const dx = px - cx, dy = py - cy; pts.push(cx + dx * Math.cos(rot) - dy * Math.sin(rot), cy + dx * Math.sin(rot) + dy * Math.cos(rot)); }
-      }
-      polys.push(pts);
+      polys.push(rectCorners(shape));   // v13: rotation around the centre; v14: x,y = anchor point (compat.mjs)
     } else if (type === "ellipse" || type === "circle" || shape?.radius != null || shape?.radiusX != null) {
       const cx = shape.x ?? 0, cy = shape.y ?? 0;
       const rx = Number(shape.radiusX ?? shape.radius ?? 0) || 0, ry = Number(shape.radiusY ?? shape.radius ?? 0) || 0;
@@ -2086,7 +2146,7 @@ function _regionPartlyVisible(doc, region) {
   if (!b || !(b.width > 0) || !(b.height > 0)) return false;
   const gs = Number(canvas.grid?.size) || 100;
   const stepX = Math.max(gs / 2, b.width / 16), stepY = Math.max(gs / 2, b.height / 16);
-  const inside = (x, y) => { try { return !!region.testPoint?.({ x, y }) || !!region.testPoint?.({ x, y, elevation: 0 }); } catch (_e) { return false; } };
+  const inside = (x, y) => _regionHas2D(doc ?? region?.document, x, y);
   for (let y = b.y + stepY / 2; y < b.y + b.height; y += stepY) {
     for (let x = b.x + stepX / 2; x < b.x + b.width; x += stepX) {
       if (inside(x, y) && _playerCanSeeMemo(x, y)) return true;
@@ -2228,7 +2288,7 @@ function _findTopmostTileAt(x, y) {
   for (const t of sorted) {
     const d = t.document;
     if (!d) continue;
-    if (x >= d.x && x <= d.x + d.width && y >= d.y && y <= d.y + d.height) return d;
+    if (tileBoxHas(d, x, y)) return d;
   }
   return null;
 }
@@ -2336,23 +2396,77 @@ Hooks.on("preUpdateToken", (tokenDoc, updates) => {
   if (!game.modules.get("levels")?.active) return;
   foundry.utils.setProperty(updates, "flags.levels.stairUpdate", true);
 });
+// v14 multi-level scene: an elevation set directly (a fall off a plateau edge, a carried passenger, the HUD, a
+// scripted move) puts the token on the level of that elevation too — core leaves it on its old level, whose walls
+// then stop it. ⚠️ Not the preUpdateToken hook: core builds the movement in TokenDocument#_preUpdate, BEFORE the hook
+// (client-backend.mjs: _preUpdate → Hooks preUpdate…) — a level added in the hook was ignored (01.12.2026).
+Hooks.once("ready", () => {
+  if (!isV14() || !globalThis.libWrapper?.register) return;
+  libWrapper.register(MODULE_ID, "foundry.documents.TokenDocument.prototype._preUpdate", function (wrapped, changed, options, user) {
+    try { _tokenUpdateOnLevels(this, changed, options); } catch (e) { console.warn("[ADM:LEVELS] update levels", e); }
+    return wrapped(changed, options, user);
+  }, "WRAPPER");
+  // Creation too (02.12.2026): core puts a new token on the VIEWED level whatever its elevation — a summon, a clone or
+  // a scripted token made at 15 ft while the GM looks at the ground landed on the 0–15 level, its walls and sight
+  // counted on the wrong floor. After core's defaults: elevation outside its level → the level of that elevation.
+  libWrapper.register(MODULE_ID, "foundry.documents.TokenDocument.prototype._preCreate", async function (wrapped, data, options, user) {
+    const result = await wrapped(data, options, user);
+    if (result === false) return result;
+    try { _tokenCreateOnLevel(this); } catch (e) { console.warn("[ADM:LEVELS] create level", e); }
+    return result;
+  }, "WRAPPER");
+});
+
+/** A new token's level must hold its elevation (a level that already holds it is kept — levels may overlap). */
+function _tokenCreateOnLevel(doc) {
+  const scene = doc?.parent;
+  if (!scene?.levels || (scene.levels.size < 2)) return;
+  const src = doc._source ?? doc;
+  const want = levelAtElevation(scene, src.elevation, src.level);
+  if (want && (want !== src.level)) doc.updateSource({ level: want });
+}
+
+/** Explicit movement waypoints (options.movement[id]) or the plain elevation change → the level of the elevation. */
+function _tokenUpdateOnLevels(doc, changed, options) {
+  const scene = doc?.parent;
+  if (!scene?.levels || (scene.levels.size < 2) || !changed) return;
+  const src = doc._source ?? doc;
+  const wps = options?.movement?.[doc.id]?.waypoints;
+  if (Array.isArray(wps) && wps.length) {
+    let prevLevel = src.level, prevElev = Number(src.elevation ?? 0) || 0;
+    for (const wp of wps) {
+      if (!wp || Object.isFrozen(wp)) continue;
+      const e = (wp.elevation === undefined || wp.elevation === null) ? prevElev : (Number(wp.elevation) || 0);
+      prevElev = e;
+      if (wp.level === undefined) {
+        const want = levelAtElevation(scene, e, prevLevel);
+        if (want && (want !== prevLevel)) wp.level = want;
+      }
+      prevLevel = wp.level ?? prevLevel;
+    }
+    return;
+  }
+  if (!("elevation" in changed) || ("level" in changed)) return;
+  const want = levelAtElevation(scene, changed.elevation, src.level);
+  if (want && (want !== src.level)) changed.level = want;
+}
 // Tile visibility changed — revisit region overlays and recompute
 // elevation/water for tokens standing in those regions.
 Hooks.on("updateTile", async (tileDoc, changes) => {
   if (!("hidden" in (changes ?? {}))) return;
   const scene = tileDoc?.parent;
   if (!scene || scene.id !== canvas.scene?.id) return;
-  // Find the regions whose tileBindId === tileDoc.id.
+  // Find the regions bound to this tile (_boundTileOf — a Mass Edit preset copy is bound to its own tile).
   const boundRegions = [];
   for (const regionDoc of (canvas.scene?.regions ?? [])) {
-    if (regionDoc.getFlag(MODULE_ID, FLAG_TILE_BIND) === tileDoc.id) {
+    if (_boundTileOf(regionDoc)?.id === tileDoc.id) {
       boundRegions.push(regionDoc);
     }
   }
   // Bound walls — update their move/sight via _applyWallBindState (GM only).
   if (game.user?.isGM) {
     for (const wallDoc of (canvas.scene?.walls ?? [])) {
-      if (wallDoc.getFlag(MODULE_ID, FLAG_TILE_BIND) === tileDoc.id) {
+      if (_boundTileOf(wallDoc)?.id === tileDoc.id) {
         try { await _applyWallBindState(wallDoc); } catch (e) { console.warn("[adm-levels] wall bind sync", e); }
       }
     }
@@ -2381,13 +2495,8 @@ Hooks.on("updateTile", async (tileDoc, changes) => {
       const cy = tok.y + tok.h / 2;
       const elev = Number(td.elevation ?? 0);
       // Is the token inside this region (XY). Try with the current elev and with 0.
-      let inside = false;
-      try {
-        inside = !!regionObj.testPoint?.({ x: cx, y: cy, elevation: elev });
-      } catch (_) {}
-      if (!inside) {
-        try { inside = !!regionObj.testPoint?.({ x: cx, y: cy, elevation: 0 }); } catch (_) {}
-      }
+      const rd = regionObj.document;
+      const inside = _regionHas(rd, cx, cy, elev) || _regionHas(rd, cx, cy, 0);
       if (!inside) continue;
       seen.add(td.id);
       await _refreshTokenForRegionChange(td);
@@ -2448,8 +2557,7 @@ async function _applyWallBindState(wallDoc) {
   if (!tileId) return;
   // A wall a region cuts belongs to the cut; the binding is re-applied once it is restored (tools/wall-cut-regions.mjs).
   if (wallDoc.getFlag(MODULE_ID, FLAG_CUT_ORIG)) return;
-  const scene = wallDoc.parent ?? canvas.scene;
-  const tile = scene?.tiles?.get(tileId);
+  const tile = _boundTileOf(wallDoc);   // a Mass Edit preset copy — its own tile
   if (!tile) return;
   const invert = !!wallDoc.getFlag(MODULE_ID, FLAG_TILE_INVERT);
 
@@ -2490,8 +2598,8 @@ async function _applyWallBindState(wallDoc) {
   const orig = wallDoc.getFlag(MODULE_ID, FLAG_WALL_ORIG);
   const NORMAL_MOVE  = CONST.WALL_MOVEMENT_TYPES?.NORMAL ?? 20;
   const NONE_MOVE    = CONST.WALL_MOVEMENT_TYPES?.NONE   ?? 0;
-  const NORMAL_SENSE = CONST.WALL_SENSE_TYPES?.NORMAL    ?? 20;
-  const NONE_SENSE   = CONST.WALL_SENSE_TYPES?.NONE      ?? 0;
+  const NORMAL_SENSE = SENSE()?.NORMAL    ?? 20;   // v14: EDGE_SENSE_TYPES (WALL_* is a deprecated proxy there)
+  const NONE_SENSE   = SENSE()?.NONE      ?? 0;
 
   const target = should
     ? {
@@ -2545,7 +2653,7 @@ Hooks.on("preUpdateWall", (wallDoc, changes) => {
       if (changes.sight === undefined) changes.sight = orig.sight ?? wallDoc.sight;
       if (changes.light === undefined) changes.light = orig.light ?? wallDoc.light;
       if (changes.sound === undefined) changes.sound = orig.sound ?? wallDoc.sound;
-      foundry.utils.setProperty(changes, `flags.${MODULE_ID}.-=${FLAG_WALL_ORIG}`, null);
+      foundry.utils.setProperty(changes, ...delKey(`flags.${MODULE_ID}.${FLAG_WALL_ORIG}`));
     }
   }
 });
@@ -2571,9 +2679,9 @@ Hooks.on("renderWallConfig", (app, htmlOrEl) => {
   const doc = app.document;
   const tileBindId = doc.getFlag(MODULE_ID, FLAG_TILE_BIND) ?? "";
   const tileInvert = !!doc.getFlag(MODULE_ID, FLAG_TILE_INVERT);
-  const boundTile = tileBindId ? (doc.parent ?? canvas.scene)?.tiles?.get(tileBindId) : null;
+  const boundTile = tileBindId ? _boundTileOf(doc) : null;   // a Mass Edit preset copy — its own tile
   const tileLabel = boundTile
-    ? `${tileBindId.slice(0, 8)}… (${Math.round(boundTile.x)},${Math.round(boundTile.y)})`
+    ? `${boundTile.id.slice(0, 8)}… (${Math.round(boundTile.x)},${Math.round(boundTile.y)})`
     : "—";
 
   const html = `
@@ -2755,7 +2863,7 @@ function _waterAtXY(px, py, tokenElev = 0) {
     const doc = region.document;
     if (doc.getFlag(MODULE_ID, FLAG_TYPE) !== "water") continue;
     if (_isRegionEffectivelyDisabled(doc)) continue;
-    if (!doc.testPoint({ x: px, y: py, elevation: tokenElev })) continue;
+    if (!_regionHas(doc, px, py, tokenElev)) continue;
     const surface = _keyToFt(doc.getFlag(MODULE_ID, FLAG_ELEVATION));
     const botFlag = doc.getFlag(MODULE_ID, FLAG_FLOOR);
     const bottom = botFlag ? _keyToFt(botFlag) : (surface - 15);
@@ -2775,8 +2883,7 @@ function _waterSurfaceAtXY(px, py) {
     if (doc.getFlag(MODULE_ID, FLAG_TYPE) !== "water") continue;
     if (_isRegionEffectivelyDisabled(doc)) continue;
     const surface = _keyToFt(doc.getFlag(MODULE_ID, FLAG_ELEVATION));
-    if (doc.testPoint({ x: px, y: py, elevation: surface })
-        || doc.testPoint({ x: px, y: py, elevation: 0 })) return surface;
+    if (_regionHas(doc, px, py, surface) || _regionHas(doc, px, py, 0)) return surface;
   }
   return null;
 }
@@ -2860,8 +2967,8 @@ function _elevationAtXY(px, py, tokenElev = 0) {
       if (!(Math.abs(lvl - (Number(tokenElev) || 0)) < 0.5)) continue;
       inside = true;
     } else if (hasBounds) {
-      // Use testPoint with token's current elevation — respects bounds + holes.
-      inside = doc.testPoint({ x: px, y: py, elevation: tokenElev });
+      // The token's current elevation — respects bounds (top included) + holes.
+      inside = _regionHas(doc, px, py, tokenElev);
     } else {
       // Without bounds, elevation does NOT affect testPoint (bottom/top = ±∞) — ONE
       // answer is enough. There used to be a loop over nine elevations here: on misses
@@ -2869,7 +2976,7 @@ function _elevationAtXY(px, py, tokenElev = 0) {
       // is hot — it is called by the elevation snap on every mouse move while dragging
       // (plus the binary edge search), and by visibility checks across all tokens.
       // On "Winter Ball" (a 14-polygon region) this caused freezes on stairs.
-      inside = doc.testPoint({ x: px, y: py, elevation: 0 });
+      inside = _regionHas(doc, px, py, 0);
       // ⚠️ The per-shape check below only rescues points testPoint misses on an EDGE — it knows nothing of holes, and a
       // point in a hole is outside the region (testPoint already said so). A 30 ft plateau with a 15 ft plateau standing
       // in its hole put a token on the 15 ft plateau at 30 (20.10.2026, «Goblin Sawmill and Forge»).
@@ -3059,7 +3166,7 @@ Hooks.once("ready", () => {
 /* ------------------------------------------------------------------ */
 
 Hooks.once("ready", () => {
-  const Proto = Token.prototype;
+  const Proto = foundry.canvas.placeables.Token.prototype;   // the global `Token` is deprecated (gone in v15)
   const origFn = Proto.createTerrainMovementPath;
   if (typeof origFn !== "function") {
     console.warn("[ADM:LEVELS] createTerrainMovementPath not found, using fallback.");
@@ -3259,6 +3366,9 @@ Hooks.once("ready", () => {
         "| token elevation:", this.document?.elevation,
         "| token action:", this.document?.movementAction);
     }
+    // v14 multi-level scene: every point on the level of its elevation — core checks walls by the point's level
+    // (walls block on the whole height of their level), and the last point's level becomes the token's
+    waypoints = _waypointsOnLevels(this, waypoints);
     if (allAir) return waypoints;
 
     const _res = origFn.call(this, waypoints, options);
@@ -3272,6 +3382,67 @@ Hooks.once("ready", () => {
   };
 
 });
+
+/**
+ * v14: a walker's path cut short by a wall stops ON THE FLOOR. Core interpolates the elevation along the cut segment
+ * (Token#constrainMovementPath → #testWallCollision: Math.mix(origin, destination, t)), so a token walking from the
+ * ground towards a plateau 15 ft up and stopped by the cliff hung at 7.5 ft in front of it (01.12.2026, v14-proto).
+ * The stop point gets the floor the walk reaches there (_walkArrival from the last point before it) and its level.
+ */
+Hooks.once("ready", () => {
+  if (!isV14() || !globalThis.libWrapper?.register) return;
+  libWrapper.register(MODULE_ID, "foundry.canvas.placeables.Token.prototype.constrainMovementPath", function (wrapped, waypoints, options) {
+    const res = wrapped(waypoints, options);
+    try {
+      if (!Array.isArray(res) || !res[1] || !Array.isArray(res[0]) || (res[0].length < 2) || !_regionsOn()) return res;
+      const path = res[0];
+      const last = path[path.length - 1];
+      const action = String(last.action ?? this.document?.movementAction ?? "walk").toLowerCase();
+      if (["fly", "climb", "swim", "burrow", "displace"].includes(action)) return res;
+      let prev = null;
+      for (let i = path.length - 2; i >= 0; i--) { if (!path[i].intermediate) { prev = path[i]; break; } }
+      prev ??= path[path.length - 2];
+      const gs = Number(canvas.grid?.size) || 100;
+      const hw = ((Number(last.width ?? this.document?.width ?? 1) || 1) * gs) / 2;
+      const hh = ((Number(last.height ?? this.document?.height ?? 1) || 1) * gs) / 2;
+      let z = _walkArrival(prev.x + hw, prev.y + hh, last.x + hw, last.y + hh, Number(prev.elevation ?? 0) || 0, gs);
+      const r = _elevationAtXY(last.x + hw, last.y + hh, z);
+      if (r !== null) z = r;
+      if (Math.abs(z - (Number(last.elevation ?? z) || 0)) < 1e-6) return res;
+      const lvl = levelAtElevation(this.document?.parent, z, prev.level ?? last.level);
+      path[path.length - 1] = Object.assign({}, last, { elevation: z }, lvl ? { level: lvl } : {});
+      return [path, res[1]];
+    } catch (e) {
+      console.warn("[ADM:LEVELS] constrained stop floor", e);
+      return res;
+    }
+  }, "WRAPPER");
+});
+
+/**
+ * v14: put every waypoint on the scene level of its elevation (compat levelAtElevation). A point keeps the level
+ * it has while its elevation is inside it; one without an elevation inherits the previous one's. One-level scenes
+ * and v13: the waypoints as they are.
+ */
+function _waypointsOnLevels(token, waypoints) {
+  const scene = token?.document?.parent;
+  if (!scene?.levels || (scene.levels.size < 2) || !Array.isArray(waypoints)) return waypoints;
+  const src = token.document._source ?? token.document;
+  let prevLevel = src.level ?? null, prevElev = Number(src.elevation ?? 0) || 0;
+  let changed = false;
+  const out = waypoints.map((wp) => {
+    const e = (wp.elevation === undefined || wp.elevation === null) ? prevElev : (Number(wp.elevation) || 0);
+    prevElev = e;
+    const want = levelAtElevation(scene, e, wp.level ?? prevLevel);
+    const have = wp.level ?? prevLevel;
+    prevLevel = want ?? have;
+    if (!want || (want === wp.level)) return wp;
+    if ((wp.level === undefined) && (want === have)) return wp;   // inherits the same level anyway
+    changed = true;
+    return Object.assign({}, wp, { level: want });
+  });
+  return changed ? out : waypoints;
+}
 
 /** The level picked in the Levels layer tool as { bottom, top }, or null when no level is picked. */
 function _levelsLayerRange() {
@@ -3409,7 +3580,7 @@ async function _syncWaterStateForToken(tokenDoc, destCenter = null) {
       __admWaterSyncing.add(tokenDoc.id);
       try {
         if (_act === "swim") await tokenDoc.update({ movementAction: "walk" });
-        if (_wasIn) await tokenDoc.update({ [`flags.${MODULE_ID}.${TFLAG_IN_WATER}`]: false, [`flags.${MODULE_ID}.-=${TFLAG_PREV_MOV}`]: null });
+        if (_wasIn) await tokenDoc.update({ [`flags.${MODULE_ID}.${TFLAG_IN_WATER}`]: false, ...Object.fromEntries([delKey(`flags.${MODULE_ID}.${TFLAG_PREV_MOV}`)]) });
       } finally { __admWaterSyncing.delete(tokenDoc.id); }
       try { await globalThis.__admRemoveSwimStatus?.(tokenDoc); } catch (_) {}
     }
@@ -3467,7 +3638,7 @@ async function _syncWaterStateForToken(tokenDoc, destCenter = null) {
       }
       await tokenDoc.update({
         [`flags.${MODULE_ID}.${TFLAG_IN_WATER}`]: false,
-        [`flags.${MODULE_ID}.-=${TFLAG_PREV_MOV}`]: null,
+        ...Object.fromEntries([delKey(`flags.${MODULE_ID}.${TFLAG_PREV_MOV}`)]),
       });
     } finally { __admWaterSyncing.delete(tokenDoc.id); }
     // The Swimming status is removed by the system hook on the movementAction change (no longer swim).
@@ -3574,7 +3745,7 @@ Hooks.on("canvasReady", async () => {
           try {
             const _u = {
               [`flags.${MODULE_ID}.${TFLAG_IN_WATER}`]: false,
-              [`flags.${MODULE_ID}.-=${TFLAG_PREV_MOV}`]: null,
+              ...Object.fromEntries([delKey(`flags.${MODULE_ID}.${TFLAG_PREV_MOV}`)]),
             };
             // Stuck in swim but NOT in water (e.g. standing on transport) → return walk, otherwise the marker "swims".
             if (currentAction === "swim") _u.movementAction = (_prevMov === "swim" ? "walk" : _prevMov);
@@ -3792,9 +3963,9 @@ function _tpBuild() {
     for (const b of (region.behaviors ?? [])) {
       if (b?.disabled) continue;
       if (String(b?.type ?? "") !== "teleportToken") continue;
-      const destUuid = String(b?.system?.destination ?? "").trim();
-      if (!destUuid) continue;
-      let dest = null; try { dest = fromUuidSync(destUuid); } catch (_e) {}
+      // v14: several destinations, maybe relative to the behaviour (compat.mjs); v13: the one destination
+      for (const destUuid of teleportDests(b)) {
+      const dest = teleportDestDoc(b, destUuid);
       if (!dest) continue;                       // broken / from another world
       if (dest.id === region.id && dest.parent === scene) continue; // self-teleport — skip
       const from = _tpRegionCenter(region);
@@ -3818,6 +3989,7 @@ function _tpBuild() {
         container.addChild(lbl);
         any = true;
       }
+      } // each destination
     }
   }
 

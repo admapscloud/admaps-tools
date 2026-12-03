@@ -39,6 +39,7 @@
 // so a clicked wall is committed on pointer UP (window listener) and only if no drag started.
 
 import { panelFloor, wallOnFloor } from "./floor-range.mjs";
+import { SENSE, isV14 } from "../compat.mjs";
 
 const MODULE_ID = "adm-levels";
 const WALL_TOOLS = new Set(["walls", "terrain", "invisible", "ethereal", "doors", "secret", "window", "clone"]);
@@ -62,15 +63,19 @@ let _hold = null;           // grid corner next to an off-grid start: skipped un
 let _toolSeen = null;       // last tool name handled by _onToolChange
 
 const _layer = () => canvas?.walls ?? null;
-const _wallToolActive = () => WALL_TOOLS.has(String(game.activeTool ?? ""));
+// v14 draws walls with ONE tool, «wall»; the wall types are palette presets (buttons that do not change the tool)
+const _wallToolActive = () => (isV14() ? (String(game.activeTool ?? "") === "wall") : WALL_TOOLS.has(String(game.activeTool ?? "")));
 const _active = (layer) => _on && !!game.user?.isGM && layer?.active && _wallToolActive();
 const _same = (a, b) => !!a && !!b && a[0] === b[0] && a[1] === b[1];
 const _gridSize = () => Number(canvas.dimensions?.size) || 100;
 
-/** Wall defaults for the active tool — a copy of the layer's private #getWallDataFromActiveTool. */
+/** Wall defaults for the active tool — a copy of the layer's private #getWallDataFromActiveTool.
+ *  v14: the wall palette's data (the preset picked — solid, door, window… — and its fields), as core's own
+ *  drawing takes it (PlaceablesLayer#_createDragPreviewData → paletteCreateData). */
 function _wallDataFromTool(layer, tool) {
+  if (isV14()) return foundry.utils.deepClone(layer?.paletteCreateData ?? {});
   if (tool === "clone" && layer?._cloneType) return foundry.utils.deepClone(layer._cloneType);
-  const S = CONST.WALL_SENSE_TYPES;
+  const S = SENSE();
   const data = { light: S.NORMAL, sight: S.NORMAL, sound: S.NORMAL, move: S.NORMAL };
   switch (tool) {
     case "invisible": data.sight = data.light = data.sound = S.NONE; break;
@@ -520,6 +525,16 @@ export const TOOL = {
       this._last = { point: v0 };
       _startPreview(this, v0);
     }, "MIXED");
+    // v14 refuses a drag while the layer previews anything (PlaceablesLayer#_canDragLeftStart: «CONTROLS.ObjectConfigured»
+    // warning) — our pending segment is such a preview, so a trace never started (02.12.2026). It leaves the container
+    // for the check; the drag start draws its own preview anyway, a refused drag gets it back.
+    reg("_canDragLeftStart", function (wrapped, user, event, ...rest) {
+      const ours = isEnabled() && _active(this) && _preview && !_preview._destroyed && (_preview.parent === this.preview);
+      if (!ours || this.preview.children.some((c) => c !== _preview)) return wrapped(user, event, ...rest);
+      this.preview.removeChild(_preview);
+      try { return wrapped(user, event, ...rest); }
+      finally { if (_preview && !_preview._destroyed && !_preview.parent) this.preview.addChild(_preview); }
+    }, "MIXED");
     reg("_onDragLeftMove", function (wrapped, event, ...rest) {
       if (event?.interactionData?.admShiftClick) return;
       if (!event?.interactionData?.admTrace) return wrapped(event, ...rest);
@@ -612,6 +627,9 @@ export const TOOL = {
     }, "WRAPPER");
 
     Hooks.on("getSceneControlButtons", (controls) => {
+      // v14 (01.12.2026): the walls control was rebuilt — one «wall» tool plus palette presets (terrain, doors… are
+      // buttons now), new wall data comes from layer.paletteCreateData, the clone tool is gone. Ported 02.12.2026:
+      // _wallToolActive sees «wall», _wallDataFromTool reads the palette.
       if (!isEnabled() || !game.user?.isGM) return;
       const walls = controls?.walls;
       const tools = walls?.tools;
@@ -627,8 +645,9 @@ export const TOOL = {
       };
       // Tool changes inside the walls control (Select ↔ wall types) never re-activate the layer.
       const stock = walls.onToolChange;
-      walls.onToolChange = (event, tool) => {
-        try { if (stock instanceof Function) stock(event, tool); } finally { _onToolChange(); }
+      // ALL arguments go on: v14 passes (event, tool, active) and deselects the walls by `active` on a tool change
+      walls.onToolChange = (...args) => {
+        try { if (stock instanceof Function) stock(...args); } finally { _onToolChange(); }
       };
     });
 

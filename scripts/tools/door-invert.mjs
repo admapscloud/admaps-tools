@@ -20,6 +20,8 @@
 // Mass Edit builds its form on top of WallConfig (it fires renderWallConfig too) and saves its own
 // way — the button is not added there.
 
+import { DIRECTIONS } from "../compat.mjs";
+
 const _t = (key, data) => (data
   ? game.i18n.format(`ADM_LEVELS.doorInvert.${key}`, data)
   : game.i18n.localize(`ADM_LEVELS.doorInvert.${key}`));
@@ -41,7 +43,7 @@ async function _invert(app) {
   const scene = app.document?.parent;
   if (!scene) return;
   const swing = data.animation?.type === "swing";
-  const { LEFT, RIGHT } = CONST.WALL_DIRECTIONS;
+  const { LEFT, RIGHT } = DIRECTIONS();
   const updates = [];
   for (const wall of app.editTargets ?? [app.document]) {
     if (!scene.walls.has(wall.id)) continue;

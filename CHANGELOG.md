@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.4.1
+- Regions and walls placed by a Mass Edit preset follow their own tile. A copy's «bound to a tile» setting kept the
+  preset's tile id, so hiding a bridge did not give the wagon's wall back and did not switch the bridge's walls off.
+  Now a region or wall bound to a tile it is not linked with in Mass Edit follows the one tile it is linked with —
+  already placed bridges work too, nothing has to be redone.
+- «Regions cut walls»: changing a cut wall by hand (its window, Mass Edit) no longer vanishes at the next update. The
+  change is kept and comes into force once the region no longer covers the wall; a notice says so.
+- Door leaves of a floor whose top is 0 or below (a ship's hold, a basement: walls −15…0) are no longer drawn over
+  every deck and roof above them. They stand at the top of their floor whenever that is above the scene background,
+  not only above 0. On v13 with Levels nothing changes — Levels places these leaves itself.
+- Update right from the world: the update window now has an **Update** button. The world shuts down, the new version
+  is installed and the world starts again (Foundry installs modules only while no world is open); then you log in again
+  — about half a minute. Connected players are disconnected for it, the window says how many. The server's
+  administrator password is asked only if the server has one. ADMaps Browser and ADMaps Pathfinder share the same
+  window: one window and one restart for all of them. On The Forge modules are updated from its own panel. The window
+  also says how to update by hand: the Update button in Setup, or the manifest URL — a click copies it («Copied»), for
+  when Setup's Update button does not take.
+- Scene variations on a flipped scene: switching a variation (right click → Variations) now works without Scene Flip →
+  Reset first. The scene is un-flipped for the switch and flipped back the same way afterwards, so the new variation
+  comes with the same flip — background, walls, regions and the rest mirrored together. On v14 too, including scenes
+  flipped on v13 (their mirrored background moves into the scene level).
+- Renamed map files: the ADMaps maps now write a version mark after «__» instead of «~» (Foundry 14 on Windows does not
+  open files with «~» in the name). Scenes of the world that still name the old files switch to the new names by
+  themselves, when the new file is there; a map with no renamed file is reported once, with the list in the console.
+- Maps saved in Foundry 14 open in Foundry 13: import, «Import scenes from folder» and scene variations convert such
+  data back to the v13 format (background, tiles, wall heights, Levels floors, tokens, regions, teleports). What v13 has
+  no place for is not carried over and is named in a notice.
+- Foundry VTT v14: the module can now be installed and enabled there — partial support, still being tested. On the
+  first launch on v14 the GM sees a notice that the module was made for v13 and to check it before a live game, with
+  «Don't show again».
+- v14, maps made in Foundry 13: opening such a scene, the GM is offered to convert it — «Convert», «Convert all scenes
+  of the world», «Not now», «Don't ask for this scene». The same from a scene's right-click menu: «Lay out in v14
+  levels». A scene stays one level of core (switching core levels redraws the whole canvas); floors are decided by
+  height for each viewer, the way Levels and Wall Height did in v13 — tiles and roofs, tokens, drawings, notes, sounds,
+  door icons and walls (a wall blocks only within its height). Levels roofs and canopies become surfaces.
+- v14, drawing maps: the wall window (and Mass Edit) gets «Wall height» (bottom / top), and the scene's levels follow the
+  heights of walls, plateaus, stairs and water by themselves («Levels from heights (v14)», on by default). «Cliff along
+  a plateau edge by itself (v14)» (off by default) gives a new wall along a plateau edge the cliff's height.
+- v14: door leaves stand at the top of their floor; the wall chain by clicks works with the v14 wall palette.
+- On v14 these tools are not available yet: tile control panel, props auto-position, scene export name, scene
+  recording, active adventure, quick scene export, region from tile. Hidden there because core v14 does it itself:
+  floor follows token, other floors' ghosts, Levels stairs and floor transit, wall filter by floor, walls at waypoint
+  elevation, door leaf elevation under Levels, teleport step-back.
+- Checked on v14: elevation regions (plateaus, stairs with their height gradient and labels), Alt+W, region textures,
+  regions cutting walls, scene variations (the background goes into the scene's level), scene flip and rotation, scene
+  background freeze, teleports (several destinations, relative links, paired teleport), tile scrolling, shared video,
+  tile shadows, partial fade and the other tile fades with Better Roofs, the door tools, proportional tile size, the
+  wall chain, token drop and z-order, file preview, Mass Edit mirroring, import scenes from folder.
+
 ## 0.4.0
 - Scene variations: a variation that is only a picture or a video (no JSON of its own) now brings back the walls,
   regions and the rest of the original map, with its own background. Before, it changed only the background and kept

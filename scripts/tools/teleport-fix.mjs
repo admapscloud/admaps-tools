@@ -36,8 +36,26 @@
 //    as it was) and we don't put a region whose id didn't change into the map. Otherwise after a scene duplicate — where the
 //    region ids of the original and the copy are SHARED — a deliberate cross-scene teleport would silently become local.
 
+import { teleportDests, teleportDestAbs, teleportDestUpdate } from "../compat.mjs";
+
 const MODULE_ID = "adm-levels";
 const TELEPORT_TYPE = "teleportToken";
+
+/**
+ * Re-point a behaviour's destinations: `map(absUuid) → new UUID | null (keep)`. Every destination is looked at (v14
+ * keeps a set, relative ones resolved against the behaviour — compat.mjs); returns the update data or null.
+ */
+function _remapDests(behavior, map) {
+  const list = teleportDests(behavior);
+  let changed = false;
+  const next = list.map((u) => {
+    const to = map(teleportDestAbs(behavior, u));
+    if (!to || to === u) return u;
+    changed = true;
+    return to;
+  });
+  return changed ? { _id: behavior.id, ...teleportDestUpdate(next) } : null;
+}
 // flags.adm-levels.srcRegionId — the region id BEFORE the paste. We deliberately do NOT remove the flag
 // after processing the batch: the cleanup would cost an extra update operation right after the paste, and
 // foreign updateRegion handlers (including our own elevation magnet) and Mass Edit undo would pick it up. A 16-character
@@ -112,12 +130,13 @@ async function _remapSelfTeleports(scene, opts) {
     const updates = [];
     for (const behavior of (region.behaviors ?? [])) {
       if (behavior.type !== TELEPORT_TYPE) continue;
-      const parsed = _parseRegionUuid(behavior.system?.destination);
-      if (!parsed || !selfIds.has(parsed.sceneId)) continue; // only teleports to the SOURCE SCENE
-      const target = scene.regions.get(parsed.regionId);     // the copy kept this regionId
-      if (!target) continue;                                 // region is not here → leave it alone
-      if (target.uuid === behavior.system.destination) continue; // already points here
-      updates.push({ _id: behavior.id, "system.destination": target.uuid });
+      const u = _remapDests(behavior, (abs) => {
+        const parsed = _parseRegionUuid(abs);
+        if (!parsed || !selfIds.has(parsed.sceneId)) return null;  // only teleports to the SOURCE SCENE
+        const target = scene.regions.get(parsed.regionId);          // the copy kept this regionId
+        return (target && target.uuid !== abs) ? target.uuid : null; // not here / already points here → keep
+      });
+      if (u) updates.push(u);
     }
     if (updates.length) { await region.updateEmbeddedDocuments("RegionBehavior", updates); fixed += updates.length; }
   }
@@ -157,13 +176,16 @@ async function _remapPastedRegions(regions) {
     const updates = [];
     for (const behavior of (region.behaviors ?? [])) {
       if (behavior.type !== TELEPORT_TYPE) continue;
-      const parsed = _parseRegionUuid(behavior.system?.destination);
-      if (!parsed) continue;
-      const k = _key(region.parent?.id, parsed.regionId);
-      if (ambiguous.has(k)) continue;                       // which copy to pick — not for us to decide
-      const target = bySrcId.get(k);                        // did the target arrive together with us?
-      if (!target || target.uuid === behavior.system.destination) continue;
-      updates.push({ _id: behavior.id, "system.destination": target.uuid });
+      // v14: a relative «..<regionId>» resolves against the PASTED behaviour → this scene + the OLD region id
+      const u = _remapDests(behavior, (abs) => {
+        const parsed = _parseRegionUuid(abs);
+        if (!parsed) return null;
+        const k = _key(region.parent?.id, parsed.regionId);
+        if (ambiguous.has(k)) return null;                  // which copy to pick — not for us to decide
+        const target = bySrcId.get(k);                      // did the target arrive together with us?
+        return (target && target.uuid !== abs) ? target.uuid : null;
+      });
+      if (u) updates.push(u);
     }
     if (updates.length) { await region.updateEmbeddedDocuments("RegionBehavior", updates); fixed += updates.length; }
   }

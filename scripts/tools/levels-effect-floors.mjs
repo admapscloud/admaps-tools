@@ -16,6 +16,8 @@
 // so after its re-initialization our decision must be applied again: that is
 // why we listen to createSequencerEffect, not only to floor changes.
 
+import { gmFloor } from "./v14-floors.mjs";
+
 const LEVELS_ID = "levels";
 
 // The "separated by a ceiling" test is taken from the system — the single source of truth
@@ -118,7 +120,8 @@ function _effectZ(eff) {
 /** The floor THIS client is looking at: {bottom, top} or null. */
 function _viewerSpan() {
   try {
-    const levels = canvas?.scene?.getFlag?.(LEVELS_ID, "sceneLevels");
+    // the flag directly: v14 refuses getFlag of an inactive module (Levels is off there) with an exception
+    const levels = canvas?.scene?.flags?.[LEVELS_ID]?.sceneLevels;
     const spanFor = (z) => {
       if (!Array.isArray(levels) || !levels.length || !Number.isFinite(z)) return null;
       for (const l of levels) {
@@ -130,7 +133,10 @@ function _viewerSpan() {
     // 1) The controlled token — the perspective follows it (Levels itself does the same).
     const tok = canvas?.tokens?.controlled?.[0] ?? CONFIG.Levels?.currentToken ?? null;
     if (tok) return spanFor(Number(tok.document?.elevation));
-    // 2) Otherwise — the floor selected in the panel.
+    // 2) Foundry v14: the GM's floor of tools/v14-floors.mjs (the clock panel's floor row).
+    const g = gmFloor();
+    if (g) return { bottom: g.bottom, top: g.top };
+    // 3) Otherwise — the floor selected in the panel.
     const ui = CONFIG.Levels?.UI;
     if (ui?.rangeEnabled && Array.isArray(ui.range)) {
       const b = parseFloat(ui.range[0]), t = parseFloat(ui.range[1]);
@@ -160,6 +166,17 @@ function _applyAll() {
         const z = _effectZ(eff);
         // Elevation unknown — leave it alone: better an extra effect than a missing one.
         if (z === null) { _show(); continue; }
+
+        // Foundry v14 with scene levels: the core rule — an effect shows if its level is the viewed one or one the
+        // viewed level sees (Level#visibility.levels: a building sees the floors below, terrain sees everything)
+        const _lv = canvas?.scene?.levels;
+        if (_lv && (_lv.size > 1) && canvas.level) {
+          const lvl = _lv.contents.find((L) => (z >= (L.elevation?.bottom ?? -Infinity)) && (z < (L.elevation?.top ?? Infinity)));
+          const seen = !lvl || (lvl.id === canvas.level.id) || canvas.level.visibility?.levels?.has?.(lvl.id);
+          if (!seen) { eff.renderable = false; eff.__admFloorHidden = true; }
+          else _show();
+          continue;
+        }
 
         // ⚠️ Hide only if there REALLY is a ceiling between the viewer and the effect.
         // Previously floors were compared — and a wall of fire in the yard vanished for someone
@@ -193,7 +210,8 @@ export const TOOL = {
   settingScope: "client",   // what to show yourself is a personal matter
 
   onReady({ isEnabled }) {
-    if (!game.modules.get(LEVELS_ID)?.active) return;
+    // v14: scene levels are core — no third-party Levels needed
+    if (!game.modules.get(LEVELS_ID)?.active && !(Number(game.release?.generation) >= 14)) return;
     if (typeof Sequencer === "undefined") return;
 
     _loadFloorTest();   // pull the separation test from the system (lazy import)

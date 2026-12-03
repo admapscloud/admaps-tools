@@ -24,6 +24,8 @@
 // when the tile changes: tile shown/hidden, created or deleted re-evaluates the cut.
 // Toggling the checkbox needs a reload (the hooks are set on start).
 
+import { delKey, wallZSpan } from "../compat.mjs";
+
 const MODULE_ID = "adm-levels";
 const FLAG_CUT = "cutWalls"; // region: boolean (the checkbox — main.mjs region config)
 const FLAG_ORIG = "cutOrig"; // wall: {move, sight, light, sound, door, ds} while cut
@@ -41,9 +43,7 @@ function _bound(v, inf) {
 
 /** The wall's wall-height span and the region's elevation range overlap by more than a point. */
 function _heightsOverlap(wall, region) {
-  const f = wall.flags?.["wall-height"] ?? {};
-  const wb = _bound(f.bottom, -Infinity);
-  const wt = _bound(f.top, Infinity);
+  const { b: wb, t: wt } = wallZSpan(wall);   // v14: the wall's levels; v13: Wall Height
   const rb = _bound(region.elevation?.bottom, -Infinity);
   const rt = _bound(region.elevation?.top, Infinity);
   return (wb < rt) && (wt > rb);
@@ -105,7 +105,7 @@ async function _sync() {
           move: orig.move ?? wall.move, sight: orig.sight ?? wall.sight,
           light: orig.light ?? wall.light, sound: orig.sound ?? wall.sound,
           door: orig.door ?? 0, ds: orig.ds ?? 0,
-          [`flags.${MODULE_ID}.-=${FLAG_ORIG}`]: null,
+          ...Object.fromEntries([delKey(`flags.${MODULE_ID}.${FLAG_ORIG}`)]),
         });
         if (wall.flags?.[MODULE_ID]?.tileBindId) rebind.push(wall.id);
       }
@@ -128,6 +128,21 @@ function _schedule() {
   _timer = setTimeout(_sync, 60);
 }
 
+// A cut wall edited by hand — its window, Mass Edit (03.12.2026, the owner: the edit vanished silently at the next
+// re-evaluation, the module cut the wall again). The edit is the wall's own state now: kept in cutOrig, back when no
+// region covers the wall; until then the wall stays cut, and whoever edited it is told why.
+const KEPT = ["move", "sight", "light", "sound", "door", "ds"];
+
+async function _keepEdit(doc, keys) {
+  const orig = { ...(doc.flags?.[MODULE_ID]?.[FLAG_ORIG] ?? {}) };
+  for (const k of keys) orig[k] = ((k === "door") || (k === "ds")) ? Number(doc[k] ?? 0) : doc[k];
+  try { await doc.update({ [`flags.${MODULE_ID}.${FLAG_ORIG}`]: orig }, { admLevelsWallCut: true }); }
+  catch (e) { console.warn("[adm-levels] cut walls: keeping an edit", e); }
+  _schedule();
+}
+
+let _tellKept = null;   // one notice for a batch (Mass Edit changes many walls at once)
+
 export const TOOL = {
   id: "wallCutRegions",
   name: "ADM_LEVELS.settings.wallCutRegions.name",
@@ -141,8 +156,15 @@ export const TOOL = {
     Hooks.on("deleteRegion", () => _schedule());
     Hooks.on("updateRegion", (_doc, changes) => { if (regionTouched(changes)) _schedule(); });
     Hooks.on("createWall", () => _schedule());
-    Hooks.on("updateWall", (_doc, changes, options) => {
+    _tellKept = foundry.utils.debounce(() => ui.notifications?.info(game.i18n.localize("ADM_LEVELS.cutWalls.editKept")), 300);
+    Hooks.on("updateWall", (doc, changes, options, userId) => {
       if (options?.admLevelsWallCut) return; // our own write
+      const edited = doc.flags?.[MODULE_ID]?.[FLAG_ORIG] ? KEPT.filter((k) => k in (changes ?? {})) : [];
+      if (edited.length) {
+        if (game.users?.activeGM?.isSelf) _keepEdit(doc, edited);
+        if (userId === game.user?.id) _tellKept?.();
+        return;
+      }
       if (("c" in (changes ?? {})) || changes?.flags) _schedule();
     });
     // A region bound to a tile follows its visibility — nothing is written to the region, so watch the tiles.

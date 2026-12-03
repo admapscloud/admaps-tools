@@ -32,6 +32,8 @@
 // works on the fly, and foreign `core.elevation` flags (if someone set one manually)
 // keep priority over our calculation.
 
+import { isV14 } from "../compat.mjs";
+
 const MODULE_ID = "adm-levels";
 const LEVELS_ID = "levels";
 const SETTING_KEY = `${MODULE_ID}.tool.doorMeshElevation`;
@@ -72,6 +74,12 @@ function _floorTop(doc) {
   return null;
 }
 
+/** Elevation the scene background is drawn at (Levels: its «background elevation»); 0 when unknown. */
+function _backgroundElevation() {
+  const e = Number(canvas?.primary?.background?.elevation);
+  return Number.isNaN(e) ? 0 : e;
+}
+
 /** Elevation core would give the leaf (without us). */
 function _coreElevation(doc) {
   const own = doc?.getFlag?.("core", "elevation");
@@ -92,11 +100,12 @@ function _fixMesh(mesh, isEnabled) {
   const manual = doc.getFlag?.("core", "elevation") != null;
   let want = (isEnabled() && !manual) ? _floorTop(doc) : null;
 
-  // ⚠️ Zero and below won't do: the scene background sits exactly at 0, and the leaf has
-  // sort = -Infinity (cannot be set from wall data), so at zero the door goes UNDER the
-  // background and vanishes completely. Treat such a floor as unrecognized and hand the door
-  // back to core — better showing through the roof than gone. Basements: ceiling 0 or floor −10…0.
-  if (want != null && !(want > 0)) want = null;
+  // ⚠️ Not at or below the scene background: the leaf has sort = -Infinity (cannot be set from wall
+  // data), so level with the background the door goes UNDER it and vanishes completely. Treat such a
+  // floor as unrecognized and hand the door back to core — better showing through the roof than gone.
+  // The bar is the background's own elevation, not 0 (03.12.2026, Multi Level Ship: the lower deck's
+  // doors, floor −15…0, top 0, showed over every deck while the background lay at −16).
+  if (want != null && !(want > _backgroundElevation())) want = null;
 
   const next = (want == null) ? _coreElevation(doc) : want;
 
@@ -166,6 +175,10 @@ export const TOOL = {
   hint: "ADM_LEVELS.settings.doorMeshElevation.hint",
 
   onReady({ isEnabled }) {
+    // v14 (01.12.2026): core itself puts a door leaf at the viewed level's foreground elevation and draws only the
+    // viewed level's doors; our value (from the FIRST level's top) sank the leaf under an upper level's background
+    // even with the checkbox off — the tool stays out on v14.
+    if (isV14()) return;
     // The patch is ALWAYS installed: it checks the checkbox itself and returns the
     // core value when off. That way the checkbox works on the fly, without a reload.
     _installPatch(isEnabled);
