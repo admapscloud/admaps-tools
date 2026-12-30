@@ -351,6 +351,8 @@
   "ADM_LEVELS.doorQuick.failed": "Não foi possível criar a porta: {error}",
   "ADM_LEVELS.settings.moveWallElevation.name": "Paredes no movimento usam a elevação do ponto de parada",
   "ADM_LEVELS.settings.moveWallElevation.hint": "Durante o movimento, paredes com altura limitada (wall-height) são testadas na elevação do ponto de parada do caminho — um degrau, um platô — e não onde o token estava quando o movimento começou. Sem isso, um token que subia a escada parava na parede do platô.",
+  "ADM_LEVELS.settings.tokenSightWalls.name": "Não ver tokens através de paredes inclinadas",
+  "ADM_LEVELS.settings.tokenSightWalls.hint": "Um token atrás de uma parede inclinada não fica mais visível porque um canto do seu quadrado aparece deste lado: o que conta é onde está o seu centro. Somente para tokens de até um quadrado. Portas abertas e janelas funcionam como sempre.",
   "ADM_LEVELS.settings.regionElevation.name": "Regiões de elevação",
   "ADM_LEVELS.settings.regionElevation.hint": "Platôs, escadas, água e transporte: encaixe da elevação pelas regiões, o seletor de tipo na janela da região e as setas de rampa. Desative se você só precisa dos outros recursos do módulo. A elevação dos tokens já colocados NÃO muda — eles apenas deixam de se encaixar; as flags das regiões são mantidas, então reativar restaura tudo. Configuração do mundo, exige recarregar.",
   "ADM_LEVELS.activeAdventure.nameLabel": "Nome da nova cena:",

@@ -351,6 +351,8 @@
   "ADM_LEVELS.doorQuick.failed": "Impossibile creare la porta: {error}",
   "ADM_LEVELS.settings.moveWallElevation.name": "Muri durante il movimento: elevazione del waypoint",
   "ADM_LEVELS.settings.moveWallElevation.hint": "Durante il movimento, i muri ad altezza limitata (wall-height) vengono verificati all'elevazione del waypoint del percorso — un gradino, un altopiano — anziché a quella in cui si trovava il token all'inizio del movimento. Senza, un token salito sulle scale si fermava contro il muro dell'altopiano.",
+  "ADM_LEVELS.settings.tokenSightWalls.name": "Non vedere i token attraverso i muri obliqui",
+  "ADM_LEVELS.settings.tokenSightWalls.hint": "Un token dietro un muro obliquo non è più visibile perché un angolo della sua casella sporge da questo lato: conta dove si trova il suo centro. Solo per token fino a una casella. Porte aperte e finestre funzionano come al solito.",
   "ADM_LEVELS.settings.regionElevation.name": "Regioni di elevazione",
   "ADM_LEVELS.settings.regionElevation.hint": "Altopiani, scale, acqua e trasporto: aggancio dell'elevazione in base alle regioni, il selettore del tipo nella finestra della regione e le frecce delle rampe. Disattivalo se ti servono solo le altre funzioni del modulo. L'elevazione dei token esistenti NON cambia — semplicemente smettono di agganciarsi; anche i flag delle regioni vengono conservati, quindi riattivandolo torna tutto com'era. Impostazione del mondo, richiede un ricaricamento.",
   "ADM_LEVELS.activeAdventure.nameLabel": "Nome della nuova scena:",

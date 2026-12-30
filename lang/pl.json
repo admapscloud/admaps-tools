@@ -351,6 +351,8 @@
   "ADM_LEVELS.doorQuick.failed": "Nie udało się utworzyć drzwi: {error}",
   "ADM_LEVELS.settings.moveWallElevation.name": "Ściany podczas ruchu według wysokości punktu trasy",
   "ADM_LEVELS.settings.moveWallElevation.hint": "Podczas ruchu ściany o ograniczonej wysokości (wall-height) są sprawdzane na wysokości punktu trasy — stopnia schodów, płaskowyżu — a nie tam, gdzie token stał na początku ruchu. Bez tego token, który wszedł po schodach, zatrzymywał się na ścianie płaskowyżu.",
+  "ADM_LEVELS.settings.tokenSightWalls.name": "Tokeny niewidoczne przez ukośne ściany",
+  "ADM_LEVELS.settings.tokenSightWalls.hint": "Token stojący za ukośną ścianą nie jest już widoczny tylko dlatego, że róg jego pola wystaje na tę stronę: liczy się położenie jego środka. Tylko dla tokenów do jednego pola. Otwarte drzwi i okna działają jak zwykle.",
   "ADM_LEVELS.settings.regionElevation.name": "Strefy wysokości",
   "ADM_LEVELS.settings.regionElevation.hint": "Płaskowyże, schody, woda i pojazdy: przyciąganie wysokości według stref, wybór typu w oknie strefy i strzałki ramp. Wyłącz, jeśli potrzebujesz tylko innych funkcji modułu. Wysokość istniejących tokenów NIE jest zmieniana — po prostu przestają być przyciągane; flagi stref zostają zachowane, więc ponowne włączenie przywraca wszystko. Ustawienie świata, wymaga przeładowania.",
   "ADM_LEVELS.activeAdventure.nameLabel": "Nazwa nowej sceny:",

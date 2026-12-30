@@ -351,6 +351,8 @@
   "ADM_LEVELS.doorQuick.failed": "Impossible de créer la porte : {error}",
   "ADM_LEVELS.settings.moveWallElevation.name": "Murs pendant le déplacement : élévation du point de passage",
   "ADM_LEVELS.settings.moveWallElevation.hint": "Pendant un déplacement, les murs à hauteur limitée (wall-height) sont testés à l’élévation du point de passage du trajet — une marche d’escalier, un plateau — et non là où se trouvait le token au début du déplacement. Sans cela, un token qui avait monté l’escalier s’arrêtait contre le mur du plateau.",
+  "ADM_LEVELS.settings.tokenSightWalls.name": "Ne pas voir les tokens à travers les murs obliques",
+  "ADM_LEVELS.settings.tokenSightWalls.hint": "Un token derrière un mur oblique n’est plus visible parce qu’un coin de sa case dépasse de ce côté : c’est la position de son centre qui compte. Uniquement pour les tokens d’une case au plus. Les portes ouvertes et les fenêtres fonctionnent comme d’habitude.",
   "ADM_LEVELS.settings.regionElevation.name": "Régions d’élévation",
   "ADM_LEVELS.settings.regionElevation.hint": "Plateaux, escaliers, eau et transport : aimantation de l’élévation par les régions, sélecteur de type dans la fenêtre de région et flèches de rampe. Désactivez cette option si vous n’avez besoin que des autres fonctions du module. L’élévation des tokens déjà placés n’est PAS modifiée — ils cessent simplement d’être aimantés ; les drapeaux des régions sont conservés, la réactiver restaure donc tout. Paramètre du monde, rechargement requis.",
   "ADM_LEVELS.activeAdventure.nameLabel": "Nom de la nouvelle scène :",

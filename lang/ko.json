@@ -351,6 +351,8 @@
   "ADM_LEVELS.doorQuick.failed": "문을 만들지 못했습니다: {error}",
   "ADM_LEVELS.settings.moveWallElevation.name": "이동 중 벽은 경유점 고도로 판정",
   "ADM_LEVELS.settings.moveWallElevation.hint": "이동하는 동안 높이 제한이 있는 벽 (wall-height)을 이동을 시작할 때 토큰이 있던 고도가 아니라 경로 경유점의 고도 — 계단 한 단, 고원 — 에서 판정합니다. 이 옵션이 없으면 계단을 오른 토큰이 고원 벽에 막혀 멈췄습니다.",
+  "ADM_LEVELS.settings.tokenSightWalls.name": "비스듬한 벽 너머의 토큰을 보지 않기",
+  "ADM_LEVELS.settings.tokenSightWalls.hint": "비스듬한 벽 뒤에 있는 토큰이 칸의 모서리가 이쪽으로 나와 있다는 이유로 보이지 않습니다. 토큰의 중심이 어디에 있는지가 기준입니다. 한 칸 이하의 토큰에만 적용됩니다. 열린 문과 창문은 평소처럼 작동합니다.",
   "ADM_LEVELS.settings.regionElevation.name": "고도 구역",
   "ADM_LEVELS.settings.regionElevation.hint": "고원, 계단, 물, 탈것: 구역 기반 고도 자동 맞춤, 구역 창의 타입 선택, 경사로 화살표. 이 모듈의 다른 기능만 필요하다면 끄세요. 이미 배치된 토큰의 고도는 바뀌지 않습니다 — 단지 자동 맞춤이 멈출 뿐입니다. 구역 플래그도 유지되므로 다시 켜면 모두 복원됩니다. 월드 설정, 새로고침 필요.",
   "ADM_LEVELS.activeAdventure.nameLabel": "새 장면 이름:",

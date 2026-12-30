@@ -351,6 +351,8 @@
   "ADM_LEVELS.doorQuick.failed": "No se pudo crear la puerta: {error}",
   "ADM_LEVELS.settings.moveWallElevation.name": "Paredes durante el movimiento: elevación del punto de ruta",
   "ADM_LEVELS.settings.moveWallElevation.hint": "Durante el movimiento, las paredes con altura limitada (wall-height) se comprueban a la elevación del punto de ruta del trayecto — un peldaño de escalera, una meseta — y no a la que tenía la ficha al empezar el movimiento. Sin esto, una ficha que subía la escalera se detenía en la pared de la meseta.",
+  "ADM_LEVELS.settings.tokenSightWalls.name": "No ver fichas a través de paredes inclinadas",
+  "ADM_LEVELS.settings.tokenSightWalls.hint": "Una ficha situada tras una pared inclinada ya no se ve porque una esquina de su casilla asome a este lado: lo que cuenta es dónde está su centro. Solo para fichas de hasta una casilla. Las puertas abiertas y las ventanas funcionan como siempre.",
   "ADM_LEVELS.settings.regionElevation.name": "Regiones de elevación",
   "ADM_LEVELS.settings.regionElevation.hint": "Mesetas, escaleras, agua y transporte: ajuste automático de la elevación según las regiones, el selector de tipo en la ventana de la región y las flechas de rampa. Deshabilítalo si solo necesitas las demás funciones del módulo. La elevación de las fichas ya colocadas NO cambia — simplemente dejan de ajustarse; los flags de las regiones se conservan, así que al volver a habilitarlo todo se restaura. Ajuste del mundo, requiere recargar.",
   "ADM_LEVELS.activeAdventure.nameLabel": "Nombre de la nueva escena:",

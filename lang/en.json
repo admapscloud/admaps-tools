@@ -351,6 +351,8 @@
   "ADM_LEVELS.doorQuick.failed": "Could not make the door: {error}",
   "ADM_LEVELS.settings.moveWallElevation.name": "Walls during movement use waypoint elevation",
   "ADM_LEVELS.settings.moveWallElevation.hint": "While moving, height-limited walls (wall-height) are tested at the elevation of the path waypoint — a stair step, a plateau — rather than where the token stood when the move began. Without it a token that climbed the stairs stopped at the plateau wall.",
+  "ADM_LEVELS.settings.tokenSightWalls.name": "Tokens are not seen through slanted walls",
+  "ADM_LEVELS.settings.tokenSightWalls.hint": "A token standing behind a slanted wall is no longer visible because a corner of its square sticks out on this side: what counts is where its center is. Only for tokens up to one cell. Open doors and windows work as usual.",
   "ADM_LEVELS.settings.regionElevation.name": "Elevation regions",
   "ADM_LEVELS.settings.regionElevation.hint": "Plateaus, stairs, water and transport: region-based elevation snapping, the type selector in the region window and ramp arrows. Turn off if you only need the module's other features. Elevation of existing tokens is NOT changed — they simply stop snapping; region flags are kept, so turning it back on restores everything. World setting, requires reload.",
   "ADM_LEVELS.activeAdventure.nameLabel": "New scene name:",

@@ -351,6 +351,8 @@
   "ADM_LEVELS.doorQuick.failed": "Tür konnte nicht erstellt werden: {error}",
   "ADM_LEVELS.settings.moveWallElevation.name": "Wände bei Bewegung auf Höhe des Wegepunkts",
   "ADM_LEVELS.settings.moveWallElevation.hint": "Während der Bewegung werden höhenbegrenzte Wände (wall-height) auf der Höhe des Wegepunkts geprüft — einer Treppenstufe, eines Plateaus — statt auf der Höhe, auf der die Figur zu Beginn der Bewegung stand. Ohne dies blieb eine Figur, die die Treppe hinaufgestiegen war, an der Plateauwand stehen.",
+  "ADM_LEVELS.settings.tokenSightWalls.name": "Figuren nicht durch schräge Wände sehen",
+  "ADM_LEVELS.settings.tokenSightWalls.hint": "Eine Figur hinter einer schrägen Wand ist nicht mehr sichtbar, nur weil eine Ecke ihres Feldes auf diese Seite ragt: Es zählt, wo ihre Mitte ist. Nur für Figuren bis zu einem Feld. Offene Türen und Fenster funktionieren wie gewohnt.",
   "ADM_LEVELS.settings.regionElevation.name": "Höhenregionen",
   "ADM_LEVELS.settings.regionElevation.hint": "Plateaus, Treppen, Wasser und Fahrzeuge: Einrasten der Höhe anhand von Regionen, die Typauswahl im Regionsfenster und Rampenpfeile. Schalte es aus, wenn du nur die anderen Funktionen des Moduls brauchst. Die Höhe vorhandener Figuren wird NICHT geändert — sie rasten einfach nicht mehr ein; die Flags der Regionen bleiben erhalten, sodass beim Wiedereinschalten alles wiederhergestellt wird. Welt-Einstellung, erfordert Neuladen.",
   "ADM_LEVELS.activeAdventure.nameLabel": "Name der neuen Szene:",

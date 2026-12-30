@@ -175,28 +175,38 @@ function _onMouseLeave(ev) {
 
 // ────────────────────────────────────────────────────────────────────────
 // Recursive subfolder search in FilePicker.
-// The stock search (input[name=filter]) only filters the current folder. Here we
-// walk all subfolders via FilePicker.browse (BFS, limited concurrency),
-// build an index (cached per folder+source) and inject subfolder matches
-// as a separate <ul.admfp-deep-list> into section[data-files]. Each result is
-// <li class="file" data-action="pickFile" data-path data-name> → the stock click
-// (#onPickFile), the stock SearchFilter (by data-name) and the hover preview work
-// out of the box. The index is built lazily on the first non-empty query.
+// The stock search (input[name=filter]) only filters the current folder. Here we walk all
+// subfolders via FilePicker.browse and show the matches as a separate <ul.admfp-deep-list>
+// inside section[data-files]. Each result is <li class="file" data-action="pickFile"
+// data-path data-name> → the stock click (#onPickFile) and the hover preview work out of the box.
+// ⚠️ Our pass runs INSIDE FilePicker#_onSearchFilter, right after the stock one. It used to have its
+// own timer, 40 ms ahead of the stock filter, and the stock filter then hid our rows: to it "_" and " "
+// are different characters, so "sewers and cellars" never matched "Sewers_and_Cellars".
+// ⚠️ Matches are shown while the walk is still going, and folder listings outlive the picker: the next
+// one answers at once from what is known and re-reads the folders behind the scenes.
 // ────────────────────────────────────────────────────────────────────────
 
-// Index cache: { key: "source::folder", index: {files,truncated}|null, promise|null }
-let _deepCache = { key: null, index: null, promise: null };
+const DEEP_CAP = 600;            // rows shown at once
+const DEEP_CONC = 12;            // folders requested at the same time
+const DEEP_MAX_FOLDERS = 30000;  // a safeguard against endless symlink loops
+const DEEP_MAX_FOLDERS_S3 = 600; // every folder there is a paid remote request
+// Program folders at the root of the user data: thousands of subfolders, rarely what is searched for.
+// Walked last and listed last.
+const DEEP_LAST = /^(modules|systems|worlds)(\/|$)/;
+
+// Folder listings: "source::bucket::folder" → { dirs: [path], files: [{path, dec, n, name}], t }
+// ALL files are kept, whatever the picker asks for: the extensions are checked on output, so a sound
+// picker and an image picker share the listings.
+const _deepDirs = new Map();
+// Search state of an open picker: { since, query, rgx, walk }
+const _deepState = new WeakMap();
+const _collator = new Intl.Collator(undefined, { numeric: true });
 
 // Normalization for comparison: case, diacritics and separators.
 // ⚠️ Diacritics are stripped THE SAME WAY as the core's stock SearchFilter (NFD + strip
-// U+0300..U+036F). For Cyrillic this folds yo→ye and short-i→i: without it our subfolder
-// search was STRICTER than the stock one, and a name with yo was not found for a query with ye.
+// U+0300..U+036F). For Cyrillic this folds yo→ye and short-i→i.
 // Separators "_", "-" and whitespace are collapsed into a single space: the same name
-// is written in libraries both as "Ambient_Forest_Night" and "Ambient Forest Night" — before,
-// the substring did not match, and long names "could not be found".
-// ⚠️ We are intentionally LOOSER than the stock filter. It runs over our rows
-// afterwards and hides some of them, but every input re-renders the list from scratch, so
-// the final state is ours.
+// is written in libraries both as "Ambient_Forest_Night" and "Ambient Forest Night".
 function _norm(str) {
   return String(str ?? "")
     .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
@@ -205,14 +215,8 @@ function _norm(str) {
     .trim();
 }
 
-// Index cache key.
-// ⚠️ Extensions MUST be part of the key: the index is built for the extension list
-// of a SPECIFIC picker. Without them, an index built for a scene background (images+video)
-// was reused in the audio picker for the same folder — and images and videos
-// showed up in the sound search.
-function _deepKey(app, source, root) {
-  const e = Array.isArray(app?.extensions) ? app.extensions : [];
-  return `${source}::${root}::${e.join(",")}`;
+function _decode(path) {
+  try { return decodeURIComponent(path); } catch { return String(path); }
 }
 
 // Check the extension against the picker's list (a list like [".ogg",".mp3",...], lowercase+dot).
@@ -222,14 +226,6 @@ function _extOk(path, exts) {
   const dot = clean.lastIndexOf(".");
   if (dot < 0) return false;
   return exts.includes(clean.slice(dot).toLowerCase());
-}
-
-// Path relative to the current folder (for display + data-name), decoded.
-function _deepRel(path, root) {
-  let rel = String(path);
-  if (root && (rel === root || rel.startsWith(root + "/"))) rel = rel.slice(root.length).replace(/^\/+/, "");
-  try { rel = decodeURIComponent(rel); } catch { /* leave as is */ }
-  return rel || String(path);
 }
 
 // Icon/preview for a result — mirrors the FilePicker._prepareContext logic.
@@ -245,6 +241,7 @@ function _deepFileImg(path) {
 function _deepHintLi(text) {
   const li = document.createElement("li");
   li.className = "admfp-deep-hint";
+  li.dataset.name = "";   // ⚠️ the stock filter reads it from every row and throws when there is none
   li.textContent = text;
   return li;
 }
@@ -266,172 +263,225 @@ function _deepEnsureUl(app) {
     section.appendChild(ul);
   }
   // Class — matches the picker's CURRENT displayMode (list/thumbs/tiles/images), so our list
-  // looks like the stock one (thumbnails in image mode). Refreshed on every call —
-  // on a mode change the picker renders parts:["body"] → the list is recreated with the new class.
+  // looks like the stock one. On a mode change the picker re-renders its body → the list is new.
   ul.className = `directory files-list ${_modeClass(app)} admfp-deep-list`;
   return ul;
 }
 
-// Recursive subfolder walk → flat list of file paths.
-async function _deepBuildIndex(app, source, root) {
-  const FP = app.constructor; // FilePicker (static browse)
-  const exts = Array.isArray(app.extensions) ? app.extensions : null;
-  const files = [];
-  const seen = new Set();
-  const queue = [root || ""];
-  let scanned = 0;
-  let truncated = false;
-  const MAX_FOLDERS = 600, MAX_FILES = 8000, CONC = 8;
-  while (queue.length && scanned < MAX_FOLDERS) {
-    const batch = [];
-    while (batch.length < CONC && queue.length) {
-      const d = queue.shift();
+// Where the search starts: the folder the picker is in.
+function _deepPlace(app) {
+  const source = app.activeSource ?? "data";
+  const bucket = source === "s3" ? String(app.source?.bucket ?? "") : "";
+  const root = String(app.result?.target ?? "").replace(/\/+$/, "").replace(/^\.$/, "");
+  return { source, bucket, root, prefix: `${source}::${bucket}::` };
+}
+
+// Read one folder into _deepDirs. A folder that cannot be read counts as empty.
+async function _deepReadDir(app, place, dir) {
+  const options = { wildcard: false };
+  if (place.bucket) options.bucket = place.bucket;
+  let r = null;
+  try { r = await app.constructor.browse(place.source, dir, options); } catch { /* no access, or gone */ }
+  const entry = { dirs: [], files: [], t: performance.now() };
+  for (const d of (r?.dirs ?? [])) {
+    const p = typeof d === "string" ? d : d?.path;
+    if (p) entry.dirs.push(p);
+  }
+  for (const f of (r?.files ?? [])) {
+    const path = typeof f === "string" ? f : (f?.url ?? f?.path);
+    if (!path) continue;
+    const dec = _decode(path);
+    const n = _norm(dec);
+    entry.files.push({ path, dec, n, name: n.slice(n.lastIndexOf("/") + 1).trim() });
+  }
+  _deepDirs.set(place.prefix + dir, entry);
+  return entry;
+}
+
+// Walk the subfolders, re-reading everything not read since this picker was opened.
+function _deepWalk(app, st, place) {
+  const walk = st.walk = { key: place.prefix + place.root, done: false };
+  const main = [place.root], last = [];
+  const seen = new Set(main);
+  const max = place.source === "s3" ? DEEP_MAX_FOLDERS_S3 : DEEP_MAX_FOLDERS;
+  let active = 0, scanned = 0, timer = null;
+
+  const add = (entry) => {
+    for (const d of entry.dirs) {
       if (seen.has(d)) continue;
       seen.add(d);
-      batch.push(d);
+      (place.source === "data" && !place.root && DEEP_LAST.test(d) ? last : main).push(d);
     }
-    if (!batch.length) break;
-    scanned += batch.length;
-    const results = await Promise.all(batch.map((d) =>
-      FP.browse(source, d, { extensions: exts ?? undefined, wildcard: false }).catch(() => null)
-    ));
-    for (const r of results) {
-      if (!r) continue;
-      for (const f of (r.files || [])) {
-        const path = typeof f === "string" ? f : (f?.url ?? f?.path);
-        if (!path || (exts && !_extOk(path, exts))) continue;
-        files.push(path);
-        if (files.length >= MAX_FILES) { truncated = true; break; }
-      }
-      if (files.length >= MAX_FILES) break;
-      for (const d of (r.dirs || [])) {
-        const dp = typeof d === "string" ? d : d?.path;
-        if (dp && !seen.has(dp)) queue.push(dp);
-      }
+  };
+  const pump = () => {
+    if (st.walk !== walk) return;   // the picker was closed or went to another folder
+    while (active < DEEP_CONC && scanned < max && (main.length || last.length)) {
+      const dir = main.length ? main.shift() : last.shift();
+      scanned++;
+      const known = _deepDirs.get(place.prefix + dir);
+      if (known && known.t >= st.since) { add(known); continue; }
+      active++;
+      _deepReadDir(app, place, dir).then((entry) => {
+        active--;
+        add(entry);
+        // Show what is found so far, a few times a second
+        if (st.walk === walk) timer ??= setTimeout(() => { timer = null; if (!walk.done) _deepShow(app); }, 250);
+        pump();
+      });
     }
-    if (files.length >= MAX_FILES) break;
-  }
-  if (queue.length && scanned >= MAX_FOLDERS) truncated = true;
-  return { files, truncated };
+    if (!active) {
+      walk.done = true;
+      _deepShow(app);
+    }
+  };
+  pump();
 }
 
-// Clear/hide our list.
-function _deepClear(app) {
-  const ul = app?.element?.querySelector?.("section[data-files] ul.admfp-deep-list");
-  if (ul) { ul.replaceChildren(); ul.style.display = "none"; }
-}
-
-// Run a query: (build the index if needed) → filter → render.
-async function _deepRun(app, query) {
-  const source = app.activeSource ?? "data";
-  const root = String(app.result?.target ?? "").replace(/\/+$/, "");
-  const key = _deepKey(app, source, root);
-  if (_deepCache.key !== key) _deepCache = { key, index: null, promise: null };
-
-  let ul = _deepEnsureUl(app);
-  if (!ul) return;
-
-  if (!_deepCache.index) {
-    ul.replaceChildren(_deepHintLi(game.i18n.localize("ADM_LEVELS.filePreview.indexing")));
-    ul.style.display = "";
-    if (!_deepCache.promise) {
-      _deepCache.promise = _deepBuildIndex(app, source, root)
-        .then((idx) => { if (_deepCache.key === key) _deepCache.index = idx; return idx; })
-        .catch(() => { const idx = { files: [], truncated: false }; if (_deepCache.key === key) _deepCache.index = idx; return idx; });
-    }
-    await _deepCache.promise;
-    // The query changed, the folder changed or the picker re-rendered during the walk — bail out.
-    const live = app.element?.querySelector?.('input[name="filter"]');
-    const nowRoot = String(app.result?.target ?? "").replace(/\/+$/, "");
-    if (!live || live.value.trim() !== query || nowRoot !== root) return;
-    ul = _deepEnsureUl(app);
-    if (!ul) return;
-  }
-
-  const idx = _deepCache.index || { files: [], truncated: false };
-  const ql = _norm(query);
-  const CAP = 600;
-  // Re-check extensions ON OUTPUT, not only when building the index: a safeguard
-  // in case the index came from a picker of a different type (the cache key already
-  // separates these) or the source ignored extensions while browsing.
+// Matches among the folders known by now, best first.
+function _deepFind(app, st, place) {
+  const phrase = _norm(st.query);
+  const words = phrase.split(" ").filter(Boolean);
   const exts = Array.isArray(app.extensions) ? app.extensions : null;
-  const matches = [];
-  for (const p of idx.files) {
-    if (exts && !_extOk(p, exts)) continue;
-    const rel = _deepRel(p, root);
-    if (_norm(rel).includes(ql)) { matches.push({ path: p, rel }); if (matches.length >= CAP) break; }
-  }
-
-  const mode = String(app?.displayMode ?? "list");
-  const frag = document.createDocumentFragment();
-  for (const m of matches) {
-    const li = document.createElement("li");
-    // core's thumbs mode is flexrow (icon+name in a row); the others are just "file".
-    li.className = mode === "thumbs" ? "file flexrow admfp-deep" : "file admfp-deep";
-    li.setAttribute("data-file", "");
-    li.setAttribute("data-action", "pickFile");
-    li.dataset.path = m.path;
-    li.dataset.name = m.rel;
-    li.title = m.rel;
-    const img = document.createElement("img");
-    img.src = _deepFileImg(m.path);
-    img.loading = "lazy";
-    if (mode === "thumbs") { img.width = 48; img.height = 48; }
-    if (mode === "tiles" || mode === "images") img.alt = m.rel;
-    li.appendChild(img);
-    // Caption — as in core body.hbs: list = icon+name; thumbs/images = span.filename; tiles = no caption.
-    if (mode === "list") {
-      const ic = document.createElement("i");
-      ic.className = "fa-solid fa-file fa-fw";
-      ic.setAttribute("inert", "");
-      li.appendChild(ic);
-      li.appendChild(document.createTextNode(" " + m.rel));
-    } else if (mode === "thumbs" || mode === "images") {
-      const span = document.createElement("span");
-      span.className = "filename";
-      span.textContent = m.rel;
-      li.appendChild(span);
+  const testQuery = foundry.applications.ux.SearchFilter.testQuery;
+  const cut = place.root ? _decode(place.root).length + 1 : 0;             // the path is shown from the current folder…
+  const cutN = place.root ? _norm(`${_decode(place.root)}/`).length : 0;   // …and compared from it
+  const found = [];
+  const queue = [place.root], seen = new Set(queue);
+  for (let i = 0; i < queue.length; i++) {
+    const entry = _deepDirs.get(place.prefix + queue[i]);
+    if (!entry) continue;
+    for (const d of entry.dirs) if (!seen.has(d)) { seen.add(d); queue.push(d); }
+    for (const f of entry.files) {
+      const n = cutN ? f.n.slice(cutN) : f.n;
+      if (!words.every((w) => n.includes(w))) continue;
+      if (!_extOk(f.path, exts)) continue;
+      const rel = f.dec.slice(cut);
+      // A file of the current folder that the stock list already shows
+      if (!i && st.rgx && testQuery(st.rgx, rel)) continue;
+      const score = f.name.includes(phrase) ? 0 : n.includes(phrase) ? 1 : words.every((w) => f.name.includes(w)) ? 2 : 3;
+      const last = !place.root && place.source === "data" && DEEP_LAST.test(f.path) ? 10 : 0;
+      found.push({ path: f.path, rel, n, score: score + last });
     }
-    frag.appendChild(li);
   }
-  ul.replaceChildren(frag);
-  if (matches.length && (idx.truncated || matches.length >= CAP)) {
-    ul.appendChild(_deepHintLi(game.i18n.format("ADM_LEVELS.filePreview.shown", { n: matches.length, more: idx.truncated ? "+" : "" })));
-  }
-  ul.style.display = matches.length ? "" : "none";
+  // The plain comparison is for speed (there may be tens of thousands); only what is shown gets «Vol 2» before «Vol 10»
+  found.sort((a, b) => (a.score - b.score) || (a.n < b.n ? -1 : a.n > b.n ? 1 : 0));
+  const top = found.slice(0, DEEP_CAP).sort((a, b) => (a.score - b.score) || _collator.compare(a.n, b.n));
+  return { top, total: found.length };
 }
 
-// Initialization on every picker render (full and partial).
-function _deepInit(app) {
-  try { if (game.user?.can?.("FILES_BROWSE") === false) return; } catch { /* ignore */ }
-  const el = app?.element;
-  const input = el?.querySelector?.('input[name="filter"]');
-  const section = el?.querySelector?.("section[data-files]");
-  if (!input || !section) return;
-
-  // Folder/source key — reset the cache when the folder changes.
-  const source = app.activeSource ?? "data";
-  const root = String(app.result?.target ?? el.querySelector('input[name="target"]')?.value ?? "").replace(/\/+$/, "");
-  const key = _deepKey(app, source, root);
-  if (_deepCache.key !== key) _deepCache = { key, index: null, promise: null };
-
-  _deepEnsureUl(app);
-
-  // Subscribe to the search field — once per specific input (after a re-render the input is new).
-  if (!input.dataset.admfpDeepWired) {
-    input.dataset.admfpDeepWired = "1";
-    let timer = null;
-    input.addEventListener("input", () => {
-      const q = input.value.trim();
-      if (timer) { clearTimeout(timer); timer = null; }
-      if (!q) { _deepClear(app); return; }       // empty — hide right away
-      timer = setTimeout(() => { _deepRun(app, q); }, 160);
-    });
+// One result row — markup as in core body.hbs for the given display mode.
+function _deepRow(m, mode) {
+  const li = document.createElement("li");
+  // core's thumbs mode is flexrow (icon+name in a row); the others are just "file".
+  li.className = mode === "thumbs" ? "file flexrow admfp-deep" : "file admfp-deep";
+  li.setAttribute("data-file", "");
+  li.setAttribute("data-action", "pickFile");
+  li.dataset.path = m.path;
+  li.dataset.name = m.rel;
+  li.title = m.rel;
+  const img = document.createElement("img");
+  img.loading = "lazy";
+  img.src = _deepFileImg(m.path);
+  if (mode === "thumbs") { img.width = 48; img.height = 48; }
+  if (mode === "tiles" || mode === "images") img.alt = m.rel;
+  li.appendChild(img);
+  // Caption: list = icon+name; thumbs/images = span.filename; tiles = no caption.
+  if (mode === "list") {
+    const ic = document.createElement("i");
+    ic.className = "fa-solid fa-file fa-fw";
+    ic.setAttribute("inert", "");
+    li.appendChild(ic);
+    li.appendChild(document.createTextNode(" " + m.rel));
+  } else if (mode === "thumbs" || mode === "images") {
+    const span = document.createElement("span");
+    span.className = "filename";
+    span.textContent = m.rel;
+    li.appendChild(span);
   }
+  return li;
+}
 
-  // If there is already an active query after a re-render — run it again.
-  const q0 = input.value.trim();
-  if (q0) _deepRun(app, q0);
+// Draw the matches of the current query.
+function _deepShow(app) {
+  const st = _deepState.get(app);
+  if (!st?.query) return;
+  const ul = _deepEnsureUl(app);
+  if (!ul) return;
+  const { top, total } = _deepFind(app, st, _deepPlace(app));
+  const mode = String(app.displayMode ?? "list");
+
+  // Rows already on screen are reused: while the walk goes on, neither the pick nor the thumbnails blink.
+  const old = new Map();
+  for (const li of ul.children) if (li.dataset.path) old.set(li.dataset.path, li);
+  const rows = top.map((m) => {
+    const li = old.get(m.path);
+    if (li?.dataset.name !== m.rel) return _deepRow(m, mode);
+    li.style.display = "";   // the stock filter may have hidden it
+    return li;
+  });
+
+  const t = (key, data) => game.i18n.format(`ADM_LEVELS.filePreview.${key}`, data ?? {});
+  if (!st.walk?.done) rows.unshift(_deepHintLi(t("indexing")));
+  else if (!total) {
+    const stock = [...ul.parentElement.querySelectorAll("ul.directory > li")]
+      .some((li) => li.parentElement !== ul && li.style.display !== "none");
+    if (!stock) rows.push(_deepHintLi(game.i18n.localize("FILES.NoResults")));
+  }
+  if (total > DEEP_CAP) rows.push(_deepHintLi(t("shown", { n: DEEP_CAP, more: "" })));
+
+  if (rows.length !== ul.children.length || rows.some((li, i) => li !== ul.children[i])) ul.replaceChildren(...rows);
+  const display = rows.length ? "" : "none";
+  if (ul.style.display !== display) ul.style.display = display;
+  app.setPosition({ height: "auto" });
+}
+
+// The search field changed, or the picker re-rendered (the core re-applies the filter then).
+function _deepSearch(app, rgx) {
+  if (game.user?.can?.("FILES_BROWSE") === false) return;
+  const query = String(app.element?.querySelector?.('input[name="filter"]')?.value ?? "").trim();
+  let st = _deepState.get(app);
+  if (!st) _deepState.set(app, st = { since: performance.now(), query: "", rgx: null, walk: null });
+  st.query = app.type === "folder" ? "" : query;   // a folder is picked there, not a file
+  st.rgx = rgx;
+  if (!st.query) {
+    const ul = app.element?.querySelector?.("section[data-files] ul.admfp-deep-list");
+    if (ul) { ul.replaceChildren(); ul.style.display = "none"; }
+    return;
+  }
+  const place = _deepPlace(app);
+  // The picker has read its folder anew (an upload, a new folder, navigation): read it anew as well.
+  if (st.result !== app.result) {
+    st.result = app.result;
+    const known = _deepDirs.get(place.prefix + place.root);
+    if (known) known.t = -1;
+    st.walk = null;
+  }
+  if (st.walk?.key !== place.prefix + place.root) _deepWalk(app, st, place);
+  _deepShow(app);
+}
+
+function _wrapSearchFilter(isEnabled) {
+  const after = (app, rgx) => {
+    try { if (isEnabled()) _deepSearch(app, rgx); }
+    catch (e) { console.warn("[adm-levels] file search failed", e); }
+  };
+  const target = "foundry.applications.apps.FilePicker.prototype._onSearchFilter";
+  if (globalThis.libWrapper) {
+    libWrapper.register("adm-levels", target, function (wrapped, event, query, rgx, ...rest) {
+      const r = wrapped(event, query, rgx, ...rest);
+      after(this, rgx);
+      return r;
+    }, "WRAPPER");
+    return;
+  }
+  const proto = foundry.applications?.apps?.FilePicker?.prototype;
+  const orig = proto?._onSearchFilter;
+  if (!orig) return;
+  proto._onSearchFilter = function (event, query, rgx, ...rest) {
+    const r = orig.call(this, event, query, rgx, ...rest);
+    after(this, rgx);
+    return r;
+  };
 }
 
 /* ───────── Poster frame instead of the icon for videos ─────────
@@ -546,6 +596,9 @@ export const TOOL = {
       const C = foundry.applications?.apps?.FilePicker;
       return !!C && (app instanceof C);
     };
+    try { _wrapSearchFilter(isEnabled); }
+    catch (e) { console.warn("[adm-levels] file-preview: search wrapper failed", e); }
+
     // File Picker (v1): hover preview.
     Hooks.on("renderApplication", (app, html) => {
       if (!isEnabled()) return;
@@ -557,7 +610,7 @@ export const TOOL = {
       _watchVideoThumbs(el, app);
     });
 
-    // File Picker (ApplicationV2, v13): hover preview + recursive subfolder search.
+    // File Picker (ApplicationV2, v13): hover preview.
     Hooks.on("renderApplicationV2", (app, html) => {
       if (!isEnabled()) return;
       const _fpClass = foundry.applications?.api?.FilePicker;
@@ -572,7 +625,6 @@ export const TOOL = {
       el.addEventListener("mouseenter", _onMouseEnter, true);
       el.addEventListener("mouseleave", _onMouseLeave, true);
       _watchVideoThumbs(el, app);
-      _deepInit(app);
     });
 
     // Cleanup when the picker closes.
@@ -584,7 +636,9 @@ export const TOOL = {
       if (_name === "FilePicker" || _name.includes("FilePicker")) {
         _cleanup();
         _cleanupVideoThumbs();
-        _deepCache = { key: null, index: null, promise: null }; // reset the index (files may have changed)
+        // Stop the walk; the next picker re-reads the folders (files may have changed)
+        const st = _deepState.get(app);
+        if (st) { st.walk = null; st.query = ""; _deepState.delete(app); }
       }
     });
   },

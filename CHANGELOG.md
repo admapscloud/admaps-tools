@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.2
+- Tokens are not seen through slanted walls: a token behind a slanted wall was visible (and could be targeted) because
+  a corner of its square stuck out on the observer's side. Now the side its center is on decides. Tokens larger than one
+  cell are as before. A checkbox in the module settings, on by default.
+- File picker, search in subfolders: results no longer vanish. «sewers and cellars» finds «Sewers_and_Cellars_Vol_1»,
+  words may go in any order. The search from the root of the user data covers every folder (it used to stop after 600)
+  and shows matches while it is still going; the modules, systems and worlds folders are searched last.
+- Updating right from the world: the world starts again only when Foundry has really finished unpacking the new version,
+  and an install that failed is tried again.
+
 ## 0.4.1
 - Regions and walls placed by a Mass Edit preset follow their own tile. A copy's «bound to a tile» setting kept the
   preset's tile id, so hiding a bridge did not give the wagon's wall back and did not switch the bridge's walls off.

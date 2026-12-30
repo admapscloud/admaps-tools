@@ -1,8 +1,8 @@
-// admaps-update.mjs — the «Updates» window shared by the ADMaps modules: ADMaps Tools, ADMaps Browser, ADMaps Pathfinder.
+// admaps-update.mjs — the «Updates» window shared by the ADMaps packages: ADMaps Tools, ADMaps Browser, ADMaps Pathfinder
+// and the ADM Daggerheart system.
 //
 // ⚠️ The SAME file ships in each of them (scripts/admaps-update.mjs) — keep the copies identical and raise KIT on every
-// change: with several of them installed, the newest copy draws ONE window for all (03.12.2026, the owner: «обновления
-// сделать адекватными как в ней, так и в браузере и тулз; сейчас нет кнопки обновиться прямо в мире»).
+// change: with several of them installed, the newest copy draws ONE window for all.
 //
 // Each module registers itself (admapsUpdateRegister); a moment after «ready» the GM gets one window listing every
 // registered module that has a newer release: installed → new version, «What's new», a checkbox per module,
@@ -25,18 +25,34 @@
 // The latest version: for a manifest on github.com — the GitHub API (api.github.com/repos/<owner>/<repo>/releases/latest;
 // a release download answers with a redirect that carries no CORS header and the page cannot read it, the API sends
 // Access-Control-Allow-Origin: *; the repository is the manifest's «url»). Any other manifest (admaps.cloud) is read
-// itself. No network, the API's rate limit, no release yet — silently nothing.
+// itself. No network, no release yet — silently nothing.
+//
+// KIT 2 (30.12.2026):
+//   • the server answers installPackage when the DOWNLOAD STARTS, the unpacking comes later — the run now waits until the
+//     package is really there (_arrived): a system of several megabytes would otherwise be launched half unpacked;
+//   • a failed install is tried again: right after the shutdown the packs of a system may still be closing, and Windows
+//     does not let their files go;
+//   • a system can register too (type: "system"), and name packages that go along with it (extra);
+//   • the API answers 60 questions an hour per address, and behind a VPN the address is shared — when it refuses, the
+//     version is read from the manifest in the repository, a system's one also from Foundry's own check.
 
-const KIT = 1;
+const KIT = 2;
 const TIMEOUT_MS = 10000;
+const TRIES = 3;                      // installs of one package
+const STALL_MS = 60000;               // no sign of life from an install for this long — it is dead
+const SETTLE_MS = 3000;               // no progress events: the new manifest has been lying there this long — unpacked
 
 const REG = (globalThis.__admapsUpdate ??= { kit: 0, run: null, entries: new Map(), scheduled: false, shown: false });
 if (KIT >= REG.kit) { REG.kit = KIT; REG.run = _run; }
 
 /**
- * Put a module into the shared «Updates» window.
+ * Put a package into the shared «Updates» window.
  * @param {object} entry
- * @param {string} entry.id                 the module id
+ * @param {string} entry.id                 the package id
+ * @param {"module"|"system"} [entry.type]  «module» when left out
+ * @param {() => Promise<object[]>} [entry.extra]  packages that go along with this one: those that are not as the version
+ *   on the disk wants them — { type, id, title, current, version, manifest, fits(manifestData) }. Asked twice: at the start
+ *   (this package may have been updated by hand, without them) and right after its own new version is installed.
  * @param {() => boolean} [entry.enabled]   its own «Update notice» setting
  * @param {() => string} [entry.getSkip]    the version the GM asked not to be told about again
  * @param {(v: string) => any} [entry.setSkip]
@@ -71,6 +87,8 @@ const TEXT = {
     continue: "Continue", toSetup: "Open the Foundry menu", enter: "Enter the world", reload: "Reload the page",
     launchFailed: "The world did not start. Launch it from the Foundry menu.", timeout: "The server did not answer in time.",
     cancelled: "Cancelled.",
+    manualSystem: "You can also update manually with the Update button in the Game Systems tab on the Setup screen, or by using the {manifest}.",
+    progressAny: "Updating",
   },
   ru: {
     title: "ADMaps: доступны обновления", intro: "Вышли новые версии:", notes: "Что нового",
@@ -89,6 +107,8 @@ const TEXT = {
     continue: "Продолжить", toSetup: "Открыть меню Foundry", enter: "Войти в мир", reload: "Перезагрузить страницу",
     launchFailed: "Мир не запустился. Запустите его из меню Foundry.", timeout: "Сервер не ответил вовремя.",
     cancelled: "Отменено.",
+    manualSystem: "Вы можете обновиться самостоятельно через кнопку Обновить на панели систем в главном меню или используя {manifest}.",
+    progressAny: "Обновление",
   },
   uk: {
     title: "ADMaps: доступні оновлення", intro: "Вийшли нові версії:", notes: "Що нового",
@@ -277,7 +297,8 @@ function T(key, data = {}) {
   const s = TEXT[lang]?.[key] ?? TEXT.en[key] ?? key;
   return s.replace(/\{(\w+)\}/g, (_m, k) => String(data[k] ?? ""));
 }
-const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
+// Foundry 12 has no foundry.utils.escapeHTML
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Text to the clipboard — the core's helper (it falls back to execCommand where the Clipboard API is off). */
@@ -308,16 +329,18 @@ async function _json(url, headers = {}) {
   }
 }
 
-/** { version, notes, manifest } of the newest release of the module, or null. */
-async function _latest(mod) {
+/** { version, notes, manifest } of the newest release of the package, or null. */
+async function _latest(mod, type) {
   const manifest = String(mod?.manifest ?? "");
   if (!/^https?:\/\//i.test(manifest)) return null;
   if (/^https:\/\/github\.com\//i.test(manifest)) {
     const repo = String(mod?.url ?? "").match(/github\.com\/([^/]+\/[^/#?]+)/i)?.[1]?.replace(/\.git$/i, "");
     if (!repo) return null;
     const d = await _json(`https://api.github.com/repos/${repo}/releases/latest`, { Accept: "application/vnd.github+json" });
-    const version = String(d?.tag_name ?? "").trim().replace(/^v/i, "");
-    return version ? { version, notes: String(d?.html_url ?? ""), manifest } : null;
+    const tag = d?.tag_name || (await _json(`https://raw.githubusercontent.com/${repo}/HEAD/${type}.json`))?.version
+      || (type === "system" && game.data.systemUpdate?.version);
+    const version = String(tag || "").trim().replace(/^v/i, "");
+    return version ? { version, notes: String(d?.html_url ?? `https://github.com/${repo}/releases/latest`), manifest } : null;
   }
   const d = await _json(manifest);
   const version = String(d?.version ?? "").trim();
@@ -332,13 +355,17 @@ async function _run() {
   await Promise.all([...REG.entries.values()].map(async (entry) => {
     try {
       if (entry.enabled && !entry.enabled()) return;
-      const mod = game.modules.get(entry.id);
-      if (!mod?.active) return;
-      const current = String(mod.version ?? "");
-      const latest = await _latest(mod);
-      if (!current || !latest || !foundry.utils.isNewerVersion(latest.version, current)) return;
-      if (String(entry.getSkip?.() ?? "") === latest.version) return;
-      list.push({ entry, id: entry.id, title: String(mod.title ?? entry.id), current, ...latest });
+      const type = entry.type ?? "module";
+      const pkg = type === "system" ? game.system : game.modules.get(entry.id);
+      if (!pkg || ((type === "module") && !pkg.active)) return;
+      const current = String(pkg.version ?? ""), skip = String(entry.getSkip?.() ?? "");
+      const latest = await _latest(pkg, type);
+      if (current && latest && foundry.utils.isNewerVersion(latest.version, current)) {
+        if (skip !== latest.version) list.push({ entry, type, id: entry.id, title: String(pkg.title ?? entry.id), current, skip: latest.version, ...latest });
+        return;
+      }
+      // the package itself is up to date, but it was updated by hand — without the ones that go along with it
+      if (skip !== current) for (const it of (await entry.extra?.()) ?? []) list.push({ entry, skip: current, notes: "", along: true, ...it });
     } catch (e) {
       console.warn(`[ADMaps] updates: ${entry.id}`, e);
     }
@@ -351,22 +378,21 @@ async function _run() {
   // the server shuts a world down for a Gamemaster (an Assistant is turned away)
   const canInstall = !forge && !!game.user.hasRole?.("GAMEMASTER");
   const others = game.users.filter((u) => u.active && !u.isSelf).length;
-  // «manifest URL» copies the module's manifest on a click — for when Setup's own Update button does not take (the
-  // owner, 03.12.2026: «на случай, когда не срабатывает кнопка обновления, я такое ловил иногда с модулями»). In the
+  // «manifest URL» copies the module's manifest on a click — for when Setup's own Update button does not take. In the
   // text when there is one module; with several, each row has its own.
   const manifestLink = (it) => `<a data-admaps-manifest="${esc(it.manifest)}" title="${esc(it.manifest)}"
     style="cursor:pointer;text-decoration:underline;">${esc(T("manifestLink"))}</a>`;
   const rows = list.map((it) => `
     <label style="display:flex;align-items:center;gap:.5em;margin:.3em 0;">
       ${canInstall ? `<input type="checkbox" name="admapsPick" value="${esc(it.id)}" checked>` : ""}
-      <span><b>${esc(it.title)}</b> ${esc(it.current)} → <b>${esc(it.version)}</b></span>
+      <span><b>${esc(it.title)}</b> ${it.current && (it.current !== it.version) ? `${esc(it.current)} → ` : ""}<b>${esc(it.version)}</b></span>
       <span style="margin-left:auto;display:flex;gap:.8em;">
         ${/^https:\/\//i.test(it.notes) ? `<a href="${esc(it.notes)}" target="_blank" rel="noopener">${esc(T("notes"))}</a>` : ""}
         ${list.length > 1 ? manifestLink(it) : ""}
       </span>
     </label>`).join("");
   const MARK = "\u0001";
-  const [mBefore, mAfter = ""] = T("manual", { manifest: MARK }).split(MARK);
+  const [mBefore, mAfter = ""] = T(list.every((it) => it.type === "system") ? "manualSystem" : "manual", { manifest: MARK }).split(MARK);
   const manual = `${esc(mBefore)}${list.length === 1 ? manifestLink(list[0]) : esc(T("manifestLink"))}${esc(mAfter)}`;
   const notes = forge ? `<p style="opacity:.85;">${esc(T("forge"))}</p>`
     : (canInstall
@@ -402,7 +428,7 @@ async function _run() {
       const box = root?.querySelector?.('input[name="admapsSkip"]');
       // saved the moment it is ticked — closing the window with the cross keeps it
       box?.addEventListener("change", () => {
-        for (const it of list) { try { it.entry.setSkip?.(box.checked ? it.version : ""); } catch (_e) { /* ignore */ } }
+        for (const it of list) { try { it.entry.setSkip?.(box.checked ? it.skip : ""); } catch (_e) { /* ignore */ } }
       });
       for (const a of root?.querySelectorAll?.("[data-admaps-manifest]") ?? []) {
         a.addEventListener("click", async (ev) => {
@@ -444,11 +470,12 @@ function _overlay() {
     title(t) { $("[data-title]").textContent = t; },
     step(text) {
       const row = document.createElement("div");
-      row.innerHTML = `<span data-i style="display:inline-block;width:1.4em;">⏳</span><span data-t></span><div data-e style="color:#ff8f8f;margin-left:1.4em;"></div>`;
+      row.innerHTML = `<span data-i style="display:inline-block;width:1.4em;">⏳</span><span data-t></span> <span data-p style="opacity:.7;"></span><div data-e style="color:#ff8f8f;margin-left:1.4em;"></div>`;
       row.querySelector("[data-t]").textContent = text;
       $("[data-steps]").appendChild(row);
       return {
-        ok() { row.querySelector("[data-i]").textContent = "✔"; },
+        percent(n) { row.querySelector("[data-p]").textContent = Number.isFinite(n) ? `${n}%` : ""; },
+        ok() { this.percent(); row.querySelector("[data-i]").textContent = "✔"; },
         fail(err) { row.querySelector("[data-i]").textContent = "✖"; row.querySelector("[data-e]").textContent = String(err ?? ""); },
       };
     },
@@ -525,9 +552,54 @@ async function _waitStatus(pred, ms) {
   return false;
 }
 
+/**
+ * The server's own account of its installs — the «progress» events: v13 sends them to every page, v14 to administrators
+ * only. The page's socket is off by now, this one just listens. { last: Map(manifest → { at, step, pct, error }), close }
+ */
+function _news() {
+  const last = new Map();
+  let socket = null;
+  try {
+    socket = globalThis.io?.connect?.({
+      path: foundry.utils.getRoute("socket.io"), transports: ["websocket"], upgrade: false, forceNew: true, cookie: false,
+      query: { session: game.sessionId },
+    });
+    socket?.on("progress", (d) => {
+      if (d?.action === "installPackage") last.set(d.id, { at: Date.now(), step: d.step, pct: d.pct, error: d.error });
+    });
+  } catch (e) {
+    console.warn("[ADMaps] updates: no news of the install", e);
+  }
+  return { last, close: () => { try { socket?.disconnect?.(); } catch (_e) { /* ignore */ } } };
+}
+
+/**
+ * Wait until the package is really installed: installPackage is answered when its download starts. Told by the server's
+ * events; where there are none — by the package's manifest on the disk: the new one is there and nothing has happened
+ * for a while (⚠️ in our archives of a system the manifest is the LAST file). Returns the error, "" when all is well.
+ */
+async function _arrived(it, news, onPercent) {
+  const type = it.type ?? "module";
+  const file = foundry.utils.getRoute(`${type}s/${it.id}/${type}.json`);
+  const fits = it.fits ?? ((m) => String(m.version ?? "") === it.version);
+  let alive = Date.now(), there = 0;
+  for (;;) {
+    const n = news.last.get(it.manifest);
+    if (n?.step === "complete") return "";
+    if (n?.step === "error") return n.error || "PACKAGE.InstallFailed";
+    if (n) onPercent(n.pct);
+    const m = await _json(file);   // null while the old folder is gone and the new one is not written yet
+    there = m && fits(m) ? there || Date.now() : 0;
+    alive = Math.max(alive, there, n?.at ?? 0);
+    if (there && (Date.now() - alive > SETTLE_MS)) return "";
+    if (Date.now() - alive > STALL_MS) return T("timeout");
+    await sleep(400);
+  }
+}
+
 async function _install(items) {
   const o = _overlay();
-  o.title(T("progressTitle"));
+  o.title(T(items.some((it) => it.type === "system") ? "progressAny" : "progressTitle"));
   const worldId = game.world?.id;
   let cred = null;   // { password, username } once asked
   const post = (payload) => fetch(foundry.utils.getRoute("setup"), {
@@ -562,22 +634,44 @@ async function _install(items) {
   }
   if (!(await _waitStatus((st) => !st.active, 30000))) { s1.fail(T("timeout")); return o.end("reload"); }
   try { game.socket?.io?.reconnection?.(false); game.socket?.disconnect?.(); } catch (_e) { /* ignore */ }
+  const news = _news();
+  await sleep(1000);   // the server closes the world's databases (and the packs of its system) after it says «inactive»
   s1.ok();
 
-  // 2. Install each new version from its manifest — as Setup's «Update» does.
+  // 2. Install each new version from its manifest — as Setup's «Update» does. A system goes last, right after it — the
+  // packages that go along with it: which ones, says the new version itself.
   let failed = 0;
-  for (const it of items) {
+  const queue = [...items].sort((a, b) => (a.type === "system") - (b.type === "system"));
+  for (let i = 0; i < queue.length; i++) {
+    const it = queue[i];
     const st = o.step(T("stepInstall", { title: it.title, version: it.version }));
+    let error = "";
+    for (let n = 1; n <= TRIES; n++) {
+      if (n > 1) await sleep(2000);
+      news.last.delete(it.manifest);
+      try {
+        const res = await asAdmin({ action: "installPackage", type: it.type ?? "module", id: it.id, manifest: it.manifest });
+        if (!res) { st.fail(T("cancelled")); news.close(); return o.end("setup"); }
+        const data = await res.json().catch(() => ({}));
+        error = data?.error || await _arrived(it, news, st.percent);
+      } catch (e) {
+        error = e?.message ?? String(e);
+      }
+      if (!error) break;
+      console.warn(`[ADMaps] updates: ${it.id}, try ${n}:`, error);
+    }
+    if (error) { failed++; st.fail(_errorText(error)); continue; }
+    st.ok();
+    if (it.along || !it.entry?.extra) continue;
     try {
-      const res = await asAdmin({ action: "installPackage", type: "module", id: it.id, manifest: it.manifest });
-      if (!res) { st.fail(T("cancelled")); return o.end("setup"); }
-      const data = await res.json().catch(() => ({}));
-      if (data?.error) { failed++; st.fail(_errorText(data.error)); } else st.ok();
+      for (const x of await it.entry.extra()) {
+        if (!queue.some((q) => (q.id === x.id) && ((q.type ?? "module") === x.type))) queue.push({ ...x, along: true });
+      }
     } catch (e) {
-      failed++;
-      st.fail(e?.message ?? e);
+      console.warn(`[ADMaps] updates: what goes along with ${it.id}`, e);
     }
   }
+  news.close();
 
   // 3. The same world again.
   const s3 = o.step(T("stepLaunch"));

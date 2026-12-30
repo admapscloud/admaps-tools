@@ -351,6 +351,8 @@
   "ADM_LEVELS.doorQuick.failed": "扉を作成できませんでした：{error}",
   "ADM_LEVELS.settings.moveWallElevation.name": "移動中のウォール判定に中間点の高度を使用",
   "ADM_LEVELS.settings.moveWallElevation.hint": "移動中、高さ制限のあるウォール（wall-height）を、移動開始時にコマがいた高度ではなく、経路の中間点 — 階段の段、台地 — の高度で判定します。これがないと、階段を上ったコマが台地のウォールで止まってしまっていました。",
+  "ADM_LEVELS.settings.tokenSightWalls.name": "斜めのウォール越しにコマを見えなくする",
+  "ADM_LEVELS.settings.tokenSightWalls.hint": "斜めのウォールの向こうにいるコマが、マスの角がこちら側に出ているだけで見えることはなくなります。基準はコマの中心の位置です。1マスまでのコマのみが対象です。開いた扉や窓は通常どおり機能します。",
   "ADM_LEVELS.settings.regionElevation.name": "高度リージョン",
   "ADM_LEVELS.settings.regionElevation.hint": "台地、階段、水域、乗り物：リージョンによる高度の自動設定、リージョンウィンドウの種別選択、スロープの矢印。モジュールの他の機能だけが必要な場合はオフにしてください。既存のコマの高度は変更されません — 自動設定されなくなるだけです。リージョンのフラグも保持されるので、再びオンにすればすべて元どおりになります。ワールド設定。再読み込みが必要です。",
   "ADM_LEVELS.activeAdventure.nameLabel": "新しいシーンの名前：",

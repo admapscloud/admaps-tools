@@ -54,6 +54,7 @@ import { TOOL as doorSwingPreview } from "./door-swing-preview.mjs";
 import { TOOL as doorInvert } from "./door-invert.mjs";
 import { TOOL as doorQuick } from "./door-quick.mjs";
 import { TOOL as moveWallElevation } from "./move-wall-elevation.mjs";
+import { TOOL as tokenSightWalls } from "./token-sight-walls.mjs";
 import { TOOL as sceneFolderImport } from "./scene-folder-import.mjs";
 import { TOOL as sceneQuickExport } from "./scene-quick-export.mjs";
 import { TOOL as regionFromTile } from "./region-from-tile.mjs";
@@ -111,6 +112,7 @@ const TOOLS = [
   doorInvert,
   doorQuick,
   moveWallElevation,
+  tokenSightWalls,
   sceneFolderImport,
   sceneQuickExport,
   regionFromTile,
@@ -134,19 +136,17 @@ const V13_ONLY = new Set([
 ]);
 // …and the other way: drawing to scene levels exists in v14 only.
 const V14_ONLY = new Set(["v14AutoLevels"]);
-// Foundry v14 is a side line (the user, 02.12.2026: «остаюсь на 13; на 14 — только наш модуль в вменяемом виде:
-// оставить то, что реально нужно для работы моих карт, наращивать постепенно»). These sub-modules are authoring /
-// GM conveniences the maps do not need to work — in v14 they are NOT started at all (no onInit, no onReady) and
-// have no checkbox; v13 is untouched. Kept in v14 = what the 387 ADMaps scene JSONs actually carry: region heights,
+// v14 support is partial and grows step by step. These sub-modules are authoring / GM conveniences the maps do not
+// need to work (tokenSightWalls — the core itself does it there) — in v14 they are NOT started at all (no onInit, no
+// onReady) and have no checkbox; v13 is untouched. Kept in v14 = what the 387 ADMaps scene JSONs actually carry: region heights,
 // walls cut by regions, region textures, tile scroll, shared video, partial fade / roofs, tile shadows, teleports on
 // import, scene variations, import from a folder (+ the v14 converter, floors and wall heights in v14-levels.mjs).
-// To bring one back in v14: delete its id here and test it on v14. Brought back 03.12.2026 (the user picked them from
-// the list; «поворот и отражение точно нужно»): sceneFlip, backgroundFreeze, tileSizeLock, massEditMirrorFix,
+// To bring one back in v14: delete its id here and test it on v14. Brought back 03.12.2026: sceneFlip, backgroundFreeze, tileSizeLock, massEditMirrorFix,
 // wallChainClick, doorUnderToken, doorSwingPreview, doorInvert, doorQuick, tokenSort, tokenDrop, teleportPair,
 // filePreview, v14AutoLevels.
 const V14_CUT = new Set([
   "tileControl", "propsAutoPos", "sceneExportName", "sceneRecord", "activeAdventure", "sceneQuickExport",
-  "regionFromTile",
+  "regionFromTile", "tokenSightWalls",
 ]);
 const _isV14 = () => Number(game.release?.generation) >= 14;
 const _cutHere = (id) => _isV14() && V14_CUT.has(id);

@@ -351,6 +351,8 @@
   "ADM_LEVELS.doorQuick.failed": "无法创建门：{error}",
   "ADM_LEVELS.settings.moveWallElevation.name": "移动时按路径点高度判定墙",
   "ADM_LEVELS.settings.moveWallElevation.hint": "移动时，有高度限制的墙（wall-height）按路径点的高度判定 — 楼梯台阶、高台 — 而不是按移动开始时指示物所在的高度。否则爬上楼梯的指示物会被高台的墙挡住。",
+  "ADM_LEVELS.settings.tokenSightWalls.name": "不会透过斜墙看到指示物",
+  "ADM_LEVELS.settings.tokenSightWalls.hint": "斜墙后面的指示物不再因为其格子的一角伸到这一侧而可见：以其中心所在位置为准。仅适用于不超过一格的指示物。打开的门和窗照常工作。",
   "ADM_LEVELS.settings.regionElevation.name": "高度区域",
   "ADM_LEVELS.settings.regionElevation.hint": "高台、楼梯、水域和载具：基于区域的高度吸附、区域窗口中的类型选择器以及坡道箭头。如果只需要本模组的其他功能，可关闭此项。已有指示物的高度不会改变 — 它们只是不再吸附；区域的标志（flags）也会保留，因此重新开启即可恢复一切。世界设置，需要重新加载。",
   "ADM_LEVELS.activeAdventure.nameLabel": "新场景名称：",
